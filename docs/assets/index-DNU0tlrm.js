@@ -536,6 +536,7 @@
           <div class="anki-back-reveal">
             <div class="anki-reading-back">【 ${g(l.r)} 】</div>
             <div class="anki-meaning-back">${g(l.m)}</div>
+            ${l.km?`<div class="anki-kanji-parts-back">漢字: ${g(l.km)}</div>`:""}
             ${l.en?`<div class="anki-note-back"><b>Context:</b> ${g(l.en)}</div>`:""}
             ${l.note?`<div class="anki-note-back"><b>💡 Note:</b> ${g(l.note)}</div>`:""}
             <div style="display:flex; justify-content:center; margin-top:0.1rem;">

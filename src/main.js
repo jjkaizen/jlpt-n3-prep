@@ -1740,6 +1740,11 @@ function renderWordDeckScreen() {
             <div class="anki-reading-back">【 ${esc(curCard.r)} 】</div>
             <div class="anki-meaning-back">${esc(curCard.m)}</div>
             ${
+              curCard.km
+                ? `<div class="anki-kanji-parts-back">漢字: ${esc(curCard.km)}</div>`
+                : ''
+            }
+            ${
               curCard.en
                 ? `<div class="anki-note-back"><b>Context:</b> ${esc(curCard.en)}</div>`
                 : ''
