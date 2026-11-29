@@ -1799,10 +1799,11 @@ function renderWordDeckScreen() {
                 ? `<div class="anki-note-back"><b>💡 Note:</b> ${esc(curCard.note)}</div>`
                 : ''
             }
-            <div style="display:flex; justify-content:center; margin-top:0.1rem;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-top:0.15rem;">
               <a class="btn-jpdb" style="padding:0.32rem 0.7rem; font-size:0.78rem;" href="${jpdbHref}" target="_blank" rel="noopener noreferrer">
-                🔎 Open "${esc(curCard.w)}" in jpdb.io ↗
+                🔎 jpdb.io ↗
               </a>
+              <span style="font-size:0.78rem; font-weight:800; color:var(--accent);">👆 Tap Card for Next ➡</span>
             </div>
           </div>
         `
@@ -1987,8 +1988,8 @@ function renderApp() {
 
 // Global Event Delegation
 document.addEventListener('click', event => {
-  // 1. If a Japanese word link (.jp-word) was clicked, let the native <a href="https://jpdb.io/..." target="_blank"> open directly!
-  const wordEl = event.target.closest('.jp-word');
+  // 1. If a Japanese word link (.jp-word) or jpdb button (a.btn-jpdb) was clicked, let the native link open directly!
+  const wordEl = event.target.closest('.jp-word, a.btn-jpdb');
   if (wordEl) {
     event.stopPropagation();
     return;
@@ -2105,7 +2106,16 @@ document.addEventListener('click', event => {
   }
 
   if (action === 'flip-anki-card') {
-    appState.deckFlipped = !appState.deckFlipped;
+    if (!appState.deckFlipped) {
+      appState.deckFlipped = true;
+    } else {
+      const q = appState.deckQueue;
+      if (q.length > 0) {
+        appState.deckCursor = (appState.deckCursor + 1) % q.length;
+        appState.deckSessionReviewed++;
+      }
+      appState.deckFlipped = false;
+    }
     renderApp();
     return;
   }
@@ -2386,8 +2396,7 @@ document.addEventListener('keydown', event => {
 
   if (event.code === 'Space') {
     event.preventDefault();
-    appState.deckFlipped = !appState.deckFlipped;
-    renderApp();
+    document.querySelector('[data-action="flip-anki-card"]')?.click();
   } else if (event.key === '1') {
     document.querySelector('[data-rating="again"]')?.click();
   } else if (event.key === '2') {
