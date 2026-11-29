@@ -21,10 +21,21 @@ function detectInitialLevel() {
   return 'N3';
 }
 
-// Register Service Worker for offline PWA support on GrapheneOS
+// Register Service Worker for offline PWA support on GrapheneOS & auto-refresh when a new build activates
+const DATA_BUILD_VER = 'v18';
 if ('serviceWorker' in navigator) {
+  let refreshing = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!refreshing) {
+      refreshing = true;
+      window.location.reload();
+    }
+  });
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker
+      .register('./sw.js')
+      .then(reg => reg.update().catch(() => {}))
+      .catch(() => {});
   });
 }
 
@@ -95,8 +106,11 @@ async function ensureExamsLoaded(level) {
   appState.loadingExams = true;
   renderApp();
   try {
-    const file = level === 'N4' ? './data/exams-n4.json' : './data/exams-n3.json';
-    const res = await fetch(file);
+    const file =
+      level === 'N4'
+        ? `./data/exams-n4.json?v=${DATA_BUILD_VER}`
+        : `./data/exams-n3.json?v=${DATA_BUILD_VER}`;
+    const res = await fetch(file, { cache: 'no-cache' });
     const data = await res.json();
     appState.examsByLevel[level] = data;
   } catch (e) {
@@ -115,8 +129,11 @@ async function ensureDeckLoaded(level) {
   appState.loadingDeck = true;
   renderApp();
   try {
-    const file = level === 'N4' ? './data/deck-n4.json' : './data/deck-n3.json';
-    const res = await fetch(file);
+    const file =
+      level === 'N4'
+        ? `./data/deck-n4.json?v=${DATA_BUILD_VER}`
+        : `./data/deck-n3.json?v=${DATA_BUILD_VER}`;
+    const res = await fetch(file, { cache: 'no-cache' });
     const data = await res.json();
     appState.decksByLevel[level] = data;
   } catch (e) {
@@ -220,14 +237,14 @@ function rebuildDeckQueue(shuffle = false) {
     return true;
   });
 
-  // Sort Kanji words on their Kanji characters, and Kana-only words alphabetically (あ→ん)
+  // Sort Kana-only words first (あ→ん), followed by Kanji words sorted on their Kanji characters
   if (!shuffle) {
     filtered = [...filtered].sort((a, b) => {
       const wa = String(a.w || '').replace(/^[〜～\s]+/, '');
       const wb = String(b.w || '').replace(/^[〜～\s]+/, '');
       const aHasK = /[\u4e00-\u9faf]/.test(wa);
       const bHasK = /[\u4e00-\u9faf]/.test(wb);
-      if (aHasK !== bHasK) return aHasK ? -1 : 1; // Kanji words first, then Kana words
+      if (aHasK !== bHasK) return aHasK ? 1 : -1; // Kana words at top so they are immediately visible, then Kanji words
       if (aHasK) {
         const ka = wa.replace(/^[^\u4e00-\u9faf]+/, '');
         const kb = wb.replace(/^[^\u4e00-\u9faf]+/, '');

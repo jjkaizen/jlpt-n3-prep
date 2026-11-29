@@ -1375,6 +1375,56 @@ function buildDeckForLevel(level, levelExams, synonymsBank, usagesBank, grammarB
     });
   }
 
+  // 4. Ensure all high-frequency JLPT N3 Kana Onomatopoeia & Adverbs are present
+  if (level === 'N3') {
+    const coreKanaAdverbs = [
+      ['ぎっしり', 'tightly packed; crammed full', '箱の中に本が<u>ぎっしり</u>詰まっている。', 'Books are packed tightly inside the box.'],
+      ['ぐっすり', 'soundly (sleeping); fast asleep', '昨日は疲れていたので<u>ぐっすり</u>眠れた。', 'I was tired yesterday so I slept soundly.'],
+      ['うっかり', 'carelessly; inadvertently; by mistake', '<u>うっかり</u>約束の時間を忘れてしまった。', 'I carelessly forgot the promised time.'],
+      ['ほっと', 'with a sigh of relief; relieved', '試験が無事に終わって<u>ほっと</u>した。', 'I breathed a sigh of relief when the exam ended safely.'],
+      ['すっきり', 'refreshed; clear; neat', 'シャワーを浴びて気分が<u>すっきり</u>した。', 'I took a shower and felt refreshed.'],
+      ['はっきり', 'clearly; distinctly; definitely', '富士山が<u>はっきり</u>見える。', 'Mt. Fuji can be seen clearly.'],
+      ['すっかり', 'completely; thoroughly', '春になって雪が<u>すっかり</u>溶けた。', 'Spring came and the snow melted completely.'],
+      ['こっそり', 'secretly; stealthily; quietly', '授業中に<u>こっそり</u>スマホを見た。', 'I secretly looked at my smartphone during class.'],
+      ['ばったり', 'bumping into suddenly / unexpectedly', '駅で昔の友達に<u>ばったり</u>会った。', 'I unexpectedly ran into an old friend at the station.'],
+      ['ぼんやり', 'absentmindedly; vaguely; dimly', '窓の外を<u>ぼんやり</u>眺めていた。', 'I was gazing absentmindedly out the window.'],
+      ['のんびり', 'leisurely; relaxed; carefree', '週末は温泉で<u>のんびり</u>過ごしたい。', 'I want to spend a relaxing weekend at a hot spring.'],
+      ['いらいら', 'irritated; frustrated; impatient', '渋滞で車が動かず<u>いらいら</u>した。', 'I got irritated because the car wouldn\'t move in traffic.'],
+      ['うろうろ', 'wandering around aimlessly; loitering', '道に迷って駅の周りを<u>うろうろ</u>した。', 'I got lost and wandered around the station.'],
+      ['にこにこ', 'smilingly; beaming', '彼女はいつも<u>にこにこ</u>笑っている。', 'She is always smiling warmly.'],
+      ['わくわく', 'thrilled; excited; trembling with anticipation', '明日の旅行が楽しみで<u>わくわく</u>する。', 'I\'m excited looking forward to tomorrow\'s trip.'],
+      ['どきどき', 'heart pounding (nervousness or excitement)', '発表の前はいつも胸が<u>どきどき</u>する。', 'My heart always pounds before a presentation.'],
+      ['ぎりぎり', 'just barely; at the very last minute', '発車時刻の<u>ぎりぎり</u>に電車に間に合った。', 'I barely made the train right before departure.'],
+      ['ばらばら', 'scattered; separate; in pieces', '強い風で書類が<u>ばらばら</u>に飛んでしまった。', 'The documents flew all over the place in the strong wind.'],
+      ['ぺらぺら', 'fluently (speaking); flipping pages', '彼は日本語が<u>ぺらぺら</u>話せる。', 'He can speak Japanese fluently.'],
+      ['わざわざ', 'going out of one\'s way;わざわざ (especially)', '雨の中、<u>わざわざ</u>お越しいただきありがとうございます。', 'Thank you for coming all this way in the rain.'],
+      ['わざと', 'on purpose; intentionally', '彼は<u>わざと</u>聞こえないふりをした。', 'He intentionally pretended not to hear.'],
+      ['いきなり', 'abruptly; all of a sudden; without warning', 'ノックもしないで<u>いきなり</u>ドアを開けた。', 'He suddenly opened the door without even knocking.'],
+      ['ついに', 'finally; at last (after long effort or process)', '長い研究の末、<u>ついに</u>新薬が完成した。', 'After long research, the new medicine was finally completed.'],
+      ['とうとう', 'finally; in the end (often regrettable outcome)', '古いパソコンが<u>とうとう</u>動かなくなった。', 'My old PC finally stopped working altogether.'],
+      ['かえって', 'on the contrary; rather; backfiring', '薬を飲みすぎると、<u>かえって</u>体に悪い。', 'Taking too much medicine is actually worse for your body.'],
+      ['せいぜい', 'at most; at best', '歩いても<u>せいぜい</u>10分ぐらいだろう。', 'Even on foot, it\'s probably 10 minutes at most.'],
+      ['ちっとも', 'not at all (always with negative verb)', '何度説明しても<u>ちっとも</u>わかってくれない。', 'No matter how many times I explain, they don\'t understand at all.'],
+      ['むしろ', 'rather; instead; preferably', 'タクシーを待つより、<u>むしろ</u>歩いた方が早い。', 'Rather than waiting for a taxi, walking is faster.'],
+      ['よほど', 'very; greatly; to a large degree', '<u>よほど</u>お腹が空いていたのか、3杯も食べた。', 'He must have been really hungry, as he ate three bowls.'],
+      ['したがって', 'therefore; consequently; accordingly', '明日は祝日だ。<u>したがって</u>銀行は休みである。', 'Tomorrow is a holiday. Therefore, banks are closed.'],
+      ['ところが', 'however; contrary to expectation', '晴れると思っていた。<u>ところが</u>急に雨が降り出した。', 'I thought it would be sunny. However, it suddenly started raining.']
+    ];
+    for (const [w, m, ja, en] of coreKanaAdverbs) {
+      addCard({
+        w,
+        r: w,
+        m,
+        cat: 'adverb_grammar',
+        day: null,
+        qNum: null,
+        ja,
+        en,
+        note: 'N3 High-Frequency Kana Adverb / Onomatopoeia'
+      });
+    }
+  }
+
   return cards;
 }
 
