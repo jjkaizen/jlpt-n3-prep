@@ -184,17 +184,20 @@ function rebuildDeckQueue(shuffle = false) {
 
   const seenInQueue = new Set();
   let filtered = fullDeck.filter(c => {
-    const cleanKanjiWord = String(c.w || '').replace(/^[〜～\s]+/, '').trim();
-    if (!cleanKanjiWord || !/[\u4e00-\u9faf]/.test(cleanKanjiWord)) return false;
-    if (appState.deckHideKatakana && hasKatakana(cleanKanjiWord)) return false;
-    if (seenInQueue.has(cleanKanjiWord)) return false;
-    seenInQueue.add(cleanKanjiWord);
+    const cleanW = String(c.w || '').replace(/^[〜～\s]+/, '').trim();
+    if (!cleanW) return false;
+    if (appState.deckHideKatakana && hasKatakana(cleanW)) return false;
+    if (seenInQueue.has(cleanW)) return false;
+    seenInQueue.add(cleanW);
+
     const st = getCardStatus(c);
-    // In Card View, if Hide Mastered is ON, skip mastered cards; in Table View, keep all rated rows visible unless Hide Mastered is explicitly ON
+    const hasKanji = /[\u4e00-\u9faf]/.test(cleanW);
+
     if (
       appState.deckHideMastered &&
       st === 'mastered' &&
       appState.deckFilter !== 'weak' &&
+      appState.deckFilter !== 'yellow' &&
       appState.deckViewMode !== 'table'
     ) {
       return false;
@@ -202,8 +205,14 @@ function rebuildDeckQueue(shuffle = false) {
     if (appState.deckFilter === 'weak') {
       return st === 'struggling' || isCardMissedInExams(c);
     }
+    if (appState.deckFilter === 'yellow') {
+      return st === 'reviewing';
+    }
     if (appState.deckFilter === 'kanji') {
-      return c.cat === 'kanji';
+      return hasKanji;
+    }
+    if (appState.deckFilter === 'kana') {
+      return !hasKanji && !hasKatakana(cleanW);
     }
     if (appState.deckFilter === 'adverb_grammar') {
       return c.cat === 'adverb_grammar';
@@ -211,14 +220,21 @@ function rebuildDeckQueue(shuffle = false) {
     return true;
   });
 
-  // Sort on the Kanji characters of the word (c.w) so identical Kanji are grouped together
+  // Sort Kanji words on their Kanji characters, and Kana-only words alphabetically (あ→ん)
   if (!shuffle) {
     filtered = [...filtered].sort((a, b) => {
-      const ka = String(a.w || '').replace(/^[^\u4e00-\u9faf]+/, '');
-      const kb = String(b.w || '').replace(/^[^\u4e00-\u9faf]+/, '');
-      const cmp = ka.localeCompare(kb, 'ja');
-      if (cmp !== 0) return cmp;
-      return String(a.w || '').localeCompare(String(b.w || ''), 'ja');
+      const wa = String(a.w || '').replace(/^[〜～\s]+/, '');
+      const wb = String(b.w || '').replace(/^[〜～\s]+/, '');
+      const aHasK = /[\u4e00-\u9faf]/.test(wa);
+      const bHasK = /[\u4e00-\u9faf]/.test(wb);
+      if (aHasK !== bHasK) return aHasK ? -1 : 1; // Kanji words first, then Kana words
+      if (aHasK) {
+        const ka = wa.replace(/^[^\u4e00-\u9faf]+/, '');
+        const kb = wb.replace(/^[^\u4e00-\u9faf]+/, '');
+        const cmp = ka.localeCompare(kb, 'ja');
+        if (cmp !== 0) return cmp;
+      }
+      return wa.localeCompare(wb, 'ja');
     });
   } else {
     filtered = [...filtered];
@@ -1603,7 +1619,10 @@ function renderWordDeckScreen() {
   let masteredCount = 0;
   let strugglingCount = 0;
   let reviewingCount = 0;
+  let kanaOnlyCount = 0;
   for (const c of fullDeck) {
+    if (appState.deckHideKatakana && hasKatakana(c.w)) continue;
+    if (!/[\u4e00-\u9faf]/.test(c.w) && !hasKatakana(c.w)) kanaOnlyCount++;
     const st = getCardStatus(c);
     if (st === 'mastered') masteredCount++;
     else if (st === 'struggling' || isCardMissedInExams(c)) strugglingCount++;
@@ -1621,8 +1640,10 @@ function renderWordDeckScreen() {
         <p style="color:var(--ink-muted); font-size:0.86rem; margin:0 0 1rem;">
           ${
             appState.deckFilter === 'weak'
-              ? 'You have no cards marked "Again / Struggling" or missed in completed papers yet. Switch to "All" or "Kanji" to start reviewing!'
-              : 'All cards in this view are filtered out. Try toggling "Hide Mastered" or "Hide Katakana".'
+              ? 'You have no cards marked 🔴 Weak / Again or missed in completed papers yet.'
+              : appState.deckFilter === 'yellow'
+              ? 'You have no cards marked 🟡 Yellow / Good yet. Mark words 🟡 in Card or Table view to review them here!'
+              : 'All cards in this view are filtered out. Try toggling "Hide Mastered" or switching filters.'
           }
         </p>
         <div style="display:flex; gap:0.5rem; justify-content:center; flex-wrap:wrap;">
@@ -1636,6 +1657,7 @@ function renderWordDeckScreen() {
       .map(c => {
         const st = getCardStatus(c);
         const isWeak = st === 'struggling' || isCardMissedInExams(c);
+        const hasKanjiInWord = /[\u4e00-\u9faf]/.test(c.w);
         const rowCls =
           st === 'mastered'
             ? 'row-mastered'
@@ -1651,7 +1673,13 @@ function renderWordDeckScreen() {
                 <span class="td-word-kanji">
                   <a class="jp-word" href="${jpdbUrl(c.w)}" target="_blank" rel="noopener noreferrer">${esc(c.w)}</a>
                 </span>
-                <span class="td-word-faint-hira" data-action="reveal-masked-cell" title="Tap to darken reading">${esc(c.r)}</span>
+                ${
+                  hasKanjiInWord && c.r && c.r !== c.w
+                    ? `<span class="td-word-faint-hira" data-action="reveal-masked-cell" title="Tap to darken reading">${esc(
+                        c.r
+                      )}</span>`
+                    : ''
+                }
               </div>
             </td>
             <td class="cell-rate">
@@ -1661,7 +1689,7 @@ function renderWordDeckScreen() {
                 <button type="button" class="mini-rate-btn ${st === 'mastered' ? 'active' : ''}" data-action="rate-table-row" data-cid="${c.id}" data-word="${esc(c.w)}" data-status="mastered" title="Green · Mastered">🟢</button>
               </div>
             </td>
-            <td class="cell-kparts td-kparts-cell">${esc(c.km || '—')}</td>
+            <td class="cell-kparts td-kparts-cell">${esc(c.km || 'かな語 (Kana)')}</td>
             <td class="cell-meaning td-meaning-cell">${esc(c.m)}</td>
           </tr>
         `;
@@ -1810,7 +1838,17 @@ function renderWordDeckScreen() {
         <button type="button" class="deck-filter-pill ${
           appState.deckFilter === 'weak' ? 'active' : ''
         }" data-action="set-deck-filter" data-filter="weak">
-          🔥 Weak (${strugglingCount})
+          🔴 Weak (${strugglingCount})
+        </button>
+        <button type="button" class="deck-filter-pill ${
+          appState.deckFilter === 'yellow' ? 'active' : ''
+        }" data-action="set-deck-filter" data-filter="yellow">
+          🟡 Yellow / Good (${reviewingCount})
+        </button>
+        <button type="button" class="deck-filter-pill ${
+          appState.deckFilter === 'kana' ? 'active' : ''
+        }" data-action="set-deck-filter" data-filter="kana">
+          あ Kana / Adverbs (${kanaOnlyCount})
         </button>
         <button type="button" class="deck-filter-pill ${
           appState.deckFilter === 'kanji' ? 'active' : ''

@@ -1192,8 +1192,9 @@ function buildDeckForLevel(level, levelExams, synonymsBank, usagesBank, grammarB
 
   const addCard = ({ w, r, m, cat, day, qNum, ja, en, note }) => {
     const cleanW = String(w || '').replace(/^[〜～\s]+/, '').trim();
-    // Only include words containing Kanji, and deduplicate strictly on the Kanji word itself
-    if (!cleanW || !/[\u4e00-\u9faf]/.test(cleanW)) return;
+    if (!cleanW) return;
+    // Skip single-character kana particles (e.g. の, し), keep all Kanji words and 2+ char Kana words/adverbs
+    if (!/[\u4e00-\u9faf]/.test(cleanW) && cleanW.length < 2) return;
     if (seenWords.has(cleanW)) return;
     seenWords.add(cleanW);
     cards.push({
