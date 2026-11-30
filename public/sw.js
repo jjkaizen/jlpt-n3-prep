@@ -1,4 +1,4 @@
-const CACHE_NAME = 'jlpt-n3-daily-v19';
+const CACHE_NAME = 'jlpt-n3-daily-v20';
 
 self.addEventListener('install', event => {
   self.skipWaiting();

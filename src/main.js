@@ -22,7 +22,7 @@ function detectInitialLevel() {
 }
 
 // Register Service Worker for offline PWA support on GrapheneOS & auto-refresh when a new build activates
-const DATA_BUILD_VER = 'v18';
+const DATA_BUILD_VER = 'v20';
 if ('serviceWorker' in navigator) {
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -42,17 +42,24 @@ if ('serviceWorker' in navigator) {
 // Load or initialize persistent state for a given level
 function loadStateForLevel(level) {
   try {
-    const raw = localStorage.getItem(STATE_KEYS[level] || STATE_KEYS.N3);
+    const key = STATE_KEYS[level] || STATE_KEYS.N3;
+    const raw = localStorage.getItem(key);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && parsed.days) {
+        // One-time fresh exam reset for N3 after Nov 30 shuffle (preserves all Word Deck ratings in parsed.deck!)
+        if (level === 'N3' && !parsed.n3ShuffledNov30) {
+          parsed.days = {};
+          parsed.n3ShuffledNov30 = true;
+          localStorage.setItem(key, JSON.stringify(parsed));
+        }
         return parsed;
       }
     }
   } catch (e) {
     console.warn('Failed to parse saved state:', e);
   }
-  return { days: {} };
+  return level === 'N3' ? { days: {}, n3ShuffledNov30: true } : { days: {} };
 }
 
 const initialLevel = detectInitialLevel();

@@ -1137,7 +1137,7 @@ function assembleExamsForLevel(cfg) {
   return levelExams;
 }
 
-const examsN3 = assembleExamsForLevel({
+const rawExamsN3 = assembleExamsForLevel({
   level: 'N3',
   audioFolder: 'audio',
   m1Pool: n3VocabPools.m1Pool,
@@ -1153,6 +1153,39 @@ const examsN3 = assembleExamsForLevel({
   longs: LONG_PASSAGES,
   infos: INFO_RETRIEVAL_PASSAGES,
   listeningSets: LISTENING_SETS
+});
+
+// Randomly permute all 34 N3 papers for the Final Week Sprint (Mon 30 Nov – Sat 5 Dec)
+const N3_SHUFFLE_ORDER = [
+  27, 2, 18, 31, 9, 23, 5, 13, 33, 20,
+  7, 29, 11, 25, 0, 16, 4, 30, 21, 8,
+  15, 26, 3, 19, 32, 10, 24, 6, 14, 1,
+  22, 12, 28, 17
+];
+
+const SPRINT_DATES = [
+  { date: '2026-11-30', en: 'Mon, 30 Nov', ja: '11月30日（月）' },
+  { date: '2026-12-01', en: 'Tue, 1 Dec', ja: '12月1日（火）' },
+  { date: '2026-12-02', en: 'Wed, 2 Dec', ja: '12月2日（水）' },
+  { date: '2026-12-03', en: 'Thu, 3 Dec', ja: '12月3日（木）' },
+  { date: '2026-12-04', en: 'Fri, 4 Dec', ja: '12月4日（金）' },
+  { date: '2026-12-05', en: 'Sat, 5 Dec', ja: '12月5日（土）' }
+];
+
+const examsN3 = N3_SHUFFLE_ORDER.map((origIdx, newIdx) => {
+  const origExam = rawExamsN3[origIdx];
+  const paperNum = newIdx + 1;
+  // Spread the 34 papers across the 6 sprint days (Mon 30 Nov – Sat 5 Dec)
+  const sprintBucket = Math.min(5, Math.floor(newIdx / 6));
+  const sd = SPRINT_DATES[sprintBucket];
+  return {
+    ...origExam,
+    day: paperNum,
+    originalDay: origExam.day,
+    date: sd.date,
+    labelEn: `Paper #${paperNum} · ${sd.en}`,
+    labelJa: `第${paperNum}回 · ${sd.ja}`
+  };
 });
 
 const examsN4 = assembleExamsForLevel({
