@@ -1071,6 +1071,94 @@ body {
   background: #fee2e2;
 }
 
+/* Per-Question Exam Strategy Tip Banner (Shown in Review Mode) */
+.strategy-tip-banner {
+  margin-top: 0.55rem;
+  padding: 0.52rem 0.72rem;
+  border-radius: 6px;
+  background: #fffbeb;
+  border: 1.5px solid #f59e0b;
+  color: #78350f;
+  font-size: 0.82rem;
+  line-height: 1.48;
+  font-weight: 600;
+}
+
+/* 3-Booklet Tab Switcher inside Full-Length N3 Exam Sticky Bar */
+.booklet-switcher-row {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.booklet-tab-btn {
+  border: 1.5px solid #27272a;
+  background: #ffffff;
+  color: #18181b;
+  font-family: var(--font-sans);
+  font-size: 0.74rem;
+  font-weight: 800;
+  padding: 0.28rem 0.58rem;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.booklet-tab-btn.active {
+  background: #18181b;
+  color: #ffffff;
+}
+
+.booklet-tab-btn.m7-jump-btn {
+  background: #fef3c7;
+  border-color: #b45309;
+  color: #92400e;
+  margin-left: auto;
+}
+
+/* Post-Exam Strategy Coaching Box inside Graded Score Card */
+.coaching-summary-box {
+  margin-top: 0.9rem;
+  padding: 0.8rem 0.95rem;
+  background: #fffbeb;
+  border: 2px solid #b45309;
+  border-radius: 8px;
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+
+.coaching-summary-box h3 {
+  margin: 0 0 0.45rem;
+  font-size: 0.92rem;
+  font-weight: 900;
+  color: #92400e;
+}
+
+.coaching-summary-box ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1.15rem;
+}
+
+.coaching-summary-box li {
+  margin-bottom: 0.3rem;
+}
+
+.cheatsheet-details {
+  margin-top: 0.65rem;
+  border-top: 1px dashed #d97706;
+  padding-top: 0.55rem;
+}
+
+.cheatsheet-details summary {
+  font-weight: 800;
+  cursor: pointer;
+  color: #18181b;
+  font-size: 0.83rem;
+}
+
 /* Clickable Japanese Word Link (.jp-word -> jpdb.io) */
 .jp-word {
   color: inherit;

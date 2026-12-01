@@ -12,6 +12,14 @@ import {
   LISTENING_SETS
 } from './banks/bank-special-drills.mjs';
 import { GRAMMAR_SENTENCE_QUESTIONS } from './banks/bank-grammar-sentences.mjs';
+import { CURATED_M1_KANJI_READING, CURATED_M2_ORTHOGRAPHY } from './banks/bank-vocab-m1-m2.mjs';
+import { CURATED_M3_CONTEXT } from './banks/bank-vocab-m3.mjs';
+import {
+  EXTRA_M2_LISTENING,
+  EXTRA_M4_LISTENING,
+  EXTRA_M5_LISTENING,
+  CLOZE_4BLANK_PASSAGES
+} from './banks/bank-listening-extra.mjs';
 
 import { N4_SHORT_PASSAGES } from './banks-n4/bank-n4-reading-short.mjs';
 import { N4_MEDIUM_PASSAGES, N4_LONG_PASSAGES } from './banks-n4/bank-n4-reading-medium-long.mjs';
@@ -749,8 +757,9 @@ function buildOptionReasons(q, meta = {}) {
 
     // 1. 問題1 漢字読み (Kanji Reading)
     if (q.mondaiId === 'v-m1') {
+      const mText = meta.meaning || (meta.meanings || []).slice(0, 3).join('; ');
       if (isCorrect) {
-        return `✓ CORRECT: 「${q.targetWord}」 is read 「${opt}」 (${(meta.meanings || []).slice(0, 3).join('; ')}).`;
+        return `✓ CORRECT: 「${q.targetWord}」 is read 「${opt}」${mText ? ` (${mText})` : ''}.`;
       }
       const issues = [];
       if (opt.length !== rightOpt.length) {
@@ -800,7 +809,9 @@ function buildOptionReasons(q, meta = {}) {
     // 3. 問題3 文脈規定 & 問題4 言い換え類義
     if (q.mondaiId === 'v-m3' || q.mondaiId === 'v-m4') {
       const optObj = meta.optionObjs?.[idx];
-      const gloss = optObj
+      const gloss = meta.optionGlossary?.[idx]
+        ? meta.optionGlossary[idx]
+        : optObj
         ? `「${optObj.word}（${optObj.reading}）」 = "${optObj.meanings.slice(0, 3).join('; ')}"`
         : summarizeOptionWords(opt) || `「${opt}」`;
       if (isCorrect) {
@@ -1137,56 +1148,578 @@ function assembleExamsForLevel(cfg) {
   return levelExams;
 }
 
-const rawExamsN3 = assembleExamsForLevel({
-  level: 'N3',
-  audioFolder: 'audio',
-  m1Pool: n3VocabPools.m1Pool,
-  m2Pool: n3VocabPools.m2Pool,
-  m3Pool: n3VocabPools.m3Pool,
-  synonyms: SYNONYM_QUESTIONS,
-  usages: USAGE_QUESTIONS,
-  grammarSentences: GRAMMAR_SENTENCE_QUESTIONS,
-  stars: STAR_QUESTIONS,
-  clozes: CLOZE_PASSAGES,
-  shorts: SHORT_PASSAGES,
-  mediums: MEDIUM_PASSAGES,
-  longs: LONG_PASSAGES,
-  infos: INFO_RETRIEVAL_PASSAGES,
-  listeningSets: LISTENING_SETS
-});
-
-// Randomly permute all 34 N3 papers for the Final Week Sprint (Mon 30 Nov – Sat 5 Dec)
-const N3_SHUFFLE_ORDER = [
-  27, 2, 18, 31, 9, 23, 5, 13, 33, 20,
-  7, 29, 11, 25, 0, 16, 4, 30, 21, 8,
-  15, 26, 3, 19, 32, 10, 24, 6, 14, 1,
-  22, 12, 28, 17
-];
-
-const SPRINT_DATES = [
-  { date: '2026-11-30', en: 'Mon, 30 Nov', ja: '11月30日（月）' },
-  { date: '2026-12-01', en: 'Tue, 1 Dec', ja: '12月1日（火）' },
-  { date: '2026-12-02', en: 'Wed, 2 Dec', ja: '12月2日（水）' },
-  { date: '2026-12-03', en: 'Thu, 3 Dec', ja: '12月3日（木）' },
-  { date: '2026-12-04', en: 'Fri, 4 Dec', ja: '12月4日（金）' },
-  { date: '2026-12-05', en: 'Sat, 5 Dec', ja: '12月5日（土）' }
-];
-
-const examsN3 = N3_SHUFFLE_ORDER.map((origIdx, newIdx) => {
-  const origExam = rawExamsN3[origIdx];
-  const paperNum = newIdx + 1;
-  // Spread the 34 papers across the 6 sprint days (Mon 30 Nov – Sat 5 Dec)
-  const sprintBucket = Math.min(5, Math.floor(newIdx / 6));
-  const sd = SPRINT_DATES[sprintBucket];
-  return {
-    ...origExam,
-    day: paperNum,
-    originalDay: origExam.day,
-    date: sd.date,
-    labelEn: `Paper #${paperNum} · ${sd.en}`,
-    labelJa: `第${paperNum}回 · ${sd.ja}`
+// Deterministic seeded PRNG for reproducible JEES-realistic option shuffling
+function mulberry32(seed) {
+  return function () {
+    let t = (seed += 0x6d2b79f5);
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-});
+}
+
+// Reorder a question's options so its correct answer lands on targetAns (keeping optionReasons & star correctOrder synced!)
+function permuteQuestionOptions(q, targetAns, rng) {
+  const k = q.options.length;
+  if (targetAns < 0 || targetAns >= k) return;
+  const wrongIndices = [];
+  for (let i = 0; i < k; i++) {
+    if (i !== q.answer) wrongIndices.push(i);
+  }
+  // Fisher-Yates shuffle the wrong options
+  for (let i = wrongIndices.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [wrongIndices[i], wrongIndices[j]] = [wrongIndices[j], wrongIndices[i]];
+  }
+  // newToOld[newIdx] = oldIdx
+  const newToOld = [];
+  let wPtr = 0;
+  for (let newIdx = 0; newIdx < k; newIdx++) {
+    if (newIdx === targetAns) newToOld.push(q.answer);
+    else newToOld.push(wrongIndices[wPtr++]);
+  }
+  const oldToNew = new Array(k);
+  newToOld.forEach((oldIdx, newIdx) => {
+    oldToNew[oldIdx] = newIdx;
+  });
+
+  q.options = newToOld.map(oldIdx => q.options[oldIdx]);
+  if (Array.isArray(q.optionReasons)) {
+    q.optionReasons = newToOld.map(oldIdx => q.optionReasons[oldIdx]);
+  }
+  if (Array.isArray(q.correctOrder)) {
+    q.correctOrder = q.correctOrder.map(oldIdx => oldToNew[oldIdx]);
+  }
+  q.answer = targetAns;
+}
+
+// Generate a JEES-realistic balanced target answer sequence for a Mondai of length N (with ~13-15% anti-repeat & zero 3-in-a-row)
+function generateJeesAnswerSequence(n, k, rng, preferMiddle23 = false) {
+  const seq = [];
+  // Build balanced quota bag
+  const bag = [];
+  if (preferMiddle23 && k === 4) {
+    // Realistic Listening M1-M3 distribution (~20% Opt 1, ~30% Opt 2, ~29% Opt 3, ~21% Opt 4)
+    const weights = [0.195, 0.30, 0.29, 0.215];
+    for (let i = 0; i < n; i++) {
+      const r = rng();
+      let acc = 0;
+      let picked = 1;
+      for (let c = 0; c < 4; c++) {
+        acc += weights[c];
+        if (r <= acc) {
+          picked = c;
+          break;
+        }
+      }
+      bag.push(picked);
+    }
+  } else {
+    for (let i = 0; i < n; i++) {
+      bag.push(i % k);
+    }
+    // Slight shuffle of remainder slots
+    for (let i = bag.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [bag[i], bag[j]] = [bag[j], bag[i]];
+    }
+  }
+
+  // Greedily pick from bag while strongly suppressing lag-1 repeats (~13-15%) and strictly blocking 3-in-a-row
+  const remaining = [...bag];
+  for (let i = 0; i < n; i++) {
+    const prev = i > 0 ? seq[i - 1] : -1;
+    const prev2 = i > 1 ? seq[i - 2] : -1;
+    const allowRepeat = rng() < (k === 3 ? 0.20 : 0.13);
+
+    let candidateIdxs = remaining
+      .map((val, idx) => ({ val, idx }))
+      .filter(x => !(x.val === prev && x.val === prev2));
+
+    if (!allowRepeat && prev !== -1) {
+      const nonRep = candidateIdxs.filter(x => x.val !== prev);
+      if (nonRep.length > 0) candidateIdxs = nonRep;
+    }
+    if (candidateIdxs.length === 0) {
+      candidateIdxs = remaining.map((val, idx) => ({ val, idx }));
+    }
+    const chosen = candidateIdxs[Math.floor(rng() * candidateIdxs.length)];
+    seq.push(chosen.val);
+    remaining.splice(chosen.idx, 1);
+  }
+  return seq;
+}
+
+function buildStrategyTip(q, meta = {}) {
+  if (q.mondaiId === 'v-m1') {
+    if (meta.gridHint) {
+      return `🎯 2×2 Grid Split: ${meta.gridHint}. Lock the ONE kanji you already know from speaking to kill 2 options immediately; watch long vs. short vowels (う/い) and on'yomi/kun'yomi consistency.`;
+    }
+    return `🎯 Ear-Check Shortcut: Single-kanji N3 word — say the full sentence silently to yourself and trust your 4.5-year spoken ear; never stare for >20 seconds.`;
+  }
+  if (q.mondaiId === 'v-m2') {
+    if (meta.gridHint) {
+      return `🎯 2×2 / Radical Split: ${meta.gridHint}. Eliminate by the 1st kanji row first, then pick the 2nd kanji column (or check the radical meaning).`;
+    }
+    return `🎯 Radical & Okurigana Check: Match the semantic radical (e.g. 氵=water, 言=speech, 車=transport) and verify the okurigana ending matches the verb/adjective.`;
+  }
+  if (q.mondaiId === 'v-m3') {
+    const posNote =
+      meta.posGroup === 'adverb'
+        ? 'Kana Adverb / Onomatopoeia: Check polarity (positive vs negative ending like めったに〜ない) and exact nuance.'
+        : 'All 4 options share the same part of speech — test the exact particle + verb collocation aloud in your head.';
+    return `🎯 Context Collocation: ${posNote} If stuck on a 50/50 inside 問題3, avoid repeating your previous confident answer (13.3% repeat rate).`;
+  }
+  if (q.mondaiId === 'v-m4') {
+    return `🎯 Wago Paraphrase & Shared-Kanji Trap: N3 問題4 defines kango/loanwords using simpler N4/N5 native Japanese (和語). Distrust options that merely recycle a visual kanji from the prompt word.`;
+  }
+  if (q.mondaiId === 'v-m5') {
+    return `🎯 Near-Synonym Collocation Swap: Distractors drop 「${meta.word || 'this word'}」 into a near-synonym's natural sentence (e.g. 受け取る vs 受け入れる). Ask: "Would a native speaker naturally use a different word here?"`;
+  }
+  if (q.mondaiId === 'g-m1') {
+    return `🎯 Connection (接続) First: Check the exact form immediately before/after the blank (Noun+の vs Verb plain vs ます-stem) before translating — eliminates ~50% of choices instantly. Watch adverb-ending pairs (もし〜たら, 決して〜ない).`;
+  }
+  if (q.mondaiId === 'g-m2') {
+    return `🎯 ★ Scramble Solver: Lock Slot 4 (word right before "${q.suffix?.slice(0, 8) || 'end'}") and Slot 1 (word right after "${q.prefix?.slice(-8) || 'start'}") first, then fuse any 2-tile fixed frame. (Real N3 places ★ in Slot 3 ~92% of the time!)`;
+  }
+  if (q.mondaiId === 'g-m3') {
+    return `🎯 Passage Grammar Spine: For この/その blanks, check the sentence immediately BEFORE the blank. For sentence-final blanks, match the narrator's viewpoint & aspect (〜てきた vs 〜ていく, 〜てくれる vs 〜てあげる).`;
+  }
+  if (q.mondaiId === 'r-m4' || q.mondaiId === 'r-m5' || q.mondaiId === 'r-m6') {
+    return `🎯 Reading Pivot GPS (Worth ~3.5–4 Scaled Pts!): Read the Question Stem FIRST, locate the author's pivot (確かに A [Trap] → しかし / でも / つまり B [Answer]), match the paraphrased logic, and kill unmentioned common-sense truisms (正論). Note: Noticeably bloated/longest options are NOT safer (only 17% correct in N3!), and do NOT blindly cross out だけ/しか (29% correct!).`;
+  }
+  if (q.mondaiId === 'r-m7') {
+    return `🎯 High-ROI Flyer Protocol (Do M7 FIRST at Minute 17!): Extract the person's 3–4 constraints from the question, eliminate 2 rows in the table, and ALWAYS check the ※ / ただし / 注 footnotes — that is where JLPT hides the tie-breaker!`;
+  }
+  if (q.mondaiId === 'l-問題1') {
+    return `🎯 Listening M1 Trap Alert: The 1st action chronologically proposed in the dialogue is wrong 85% of the time! Lock onto sequence markers (まず / 先に / 〜てから / その前に) — don't blindly pick the last thing mentioned at the end (only 48% in N3). Blind tie-break: prefer 2 or 3 (58.8%).`;
+  }
+  if (q.mondaiId === 'l-問題2') {
+    return `🎯 Listening M2 Pivot: Ignore early literal word echoes from the printed choices; wait for 「いえ、そうじゃなくて / 実は / 一番は / でも」 and match the paraphrased reason. Blind tie-break: prefer 2 or 3 (58.8%).`;
+  }
+  if (q.mondaiId === 'l-問題3') {
+    return `🎯 Listening M3 Gist: Ignore middle details — jot 2–3 words for the Opening Topic and Closing Takeaway (つまり / 〜と思います). If completely lost, default to 2 or 3 (58.8% in M1–M3).`;
+  }
+  if (q.mondaiId === 'l-問題4') {
+    return `🎯 Listening M4 Arrow Direction (3 Choices ONLY — Never 4!): Check who the arrow points to and match WHO performs the physical action: Speaker acts (〜ましょうか / 〜ていいですか) vs. Listener acts (〜てくれませんか / 〜てもらえますか).`;
+  }
+  return `🎯 Listening M5 Quick Response (3 Choices ONLY — Never 4!): Cross out any reply awkwardly echoing a content word from the prompt (86% wrong / only 14% correct!), then trust your 4.5-year speaking instinct (softened 〜んですが… refusals & natural agreement).`;
+}
+
+// Assemble 11 Full-Length Authentic JLPT N3 Papers (101 Qs · 140 Minutes each, 100% unique questions!)
+function assembleFullLengthN3Exams() {
+  const rng = mulberry32(20261206);
+
+  // Schedule requested: 1 today (Tue Dec 1), 2 Wed, 2 Thu, 2 Fri, 3 Sat, 1 Sun (optional exam-day warm-up) = 11 papers
+  const N3_FULL_SCHEDULE = [
+    { paper: 1, date: '2026-12-01', en: 'Paper #1 · Tue, 1 Dec (Today)', ja: '第1回 · 12月1日（火）', tag: 'Today' },
+    { paper: 2, date: '2026-12-02', en: 'Paper #2 · Wed, 2 Dec (Session 1)', ja: '第2回 · 12月2日（水・午前）', tag: 'Wed 1/2' },
+    { paper: 3, date: '2026-12-02', en: 'Paper #3 · Wed, 2 Dec (Session 2)', ja: '第3回 · 12月2日（水・午後）', tag: 'Wed 2/2' },
+    { paper: 4, date: '2026-12-03', en: 'Paper #4 · Thu, 3 Dec (Session 1)', ja: '第4回 · 12月3日（木・午前）', tag: 'Thu 1/2' },
+    { paper: 5, date: '2026-12-03', en: 'Paper #5 · Thu, 3 Dec (Session 2)', ja: '第5回 · 12月3日（木・午後）', tag: 'Thu 2/2' },
+    { paper: 6, date: '2026-12-04', en: 'Paper #6 · Fri, 4 Dec (Session 1)', ja: '第6回 · 12月4日（金・午前）', tag: 'Fri 1/2' },
+    { paper: 7, date: '2026-12-04', en: 'Paper #7 · Fri, 4 Dec (Session 2)', ja: '第7回 · 12月4日（金・午後）', tag: 'Fri 2/2' },
+    { paper: 8, date: '2026-12-05', en: 'Paper #8 · Sat, 5 Dec (Session 1)', ja: '第8回 · 12月5日（土・午前）', tag: 'Sat 1/3' },
+    { paper: 9, date: '2026-12-05', en: 'Paper #9 · Sat, 5 Dec (Session 2)', ja: '第9回 · 12月5日（土・午後）', tag: 'Sat 2/3' },
+    { paper: 10, date: '2026-12-05', en: 'Paper #10 · Sat, 5 Dec (Optional — Stay Fresh!)', ja: '第10回 · 12月5日（土・予備）', tag: 'Sat Optional' },
+    { paper: 11, date: '2026-12-06', en: 'Paper #11 · Sun, 6 Dec (Exam Day Optional Warm-Up)', ja: '第11回 · 12月6日（試験当日・予備）', tag: 'Exam Day Optional' }
+  ];
+
+  // Flatten existing 238 Listening items with their exact existing MP3 paths
+  const origM1 = [];
+  const origM2 = [];
+  const origM3 = [];
+  const origM4 = [];
+  const origM5 = [];
+  LISTENING_SETS.forEach((daySet, dIdx) => {
+    daySet.forEach((item, qIdx) => {
+      const enriched = {
+        ...item,
+        audioFile: `./audio/d${dIdx + 1}-q${34 + qIdx}.mp3`
+      };
+      if (item.mondai.includes('問題1')) origM1.push(enriched);
+      else if (item.mondai.includes('問題2')) origM2.push(enriched);
+      else if (item.mondai.includes('問題3')) origM3.push(enriched);
+      else if (item.mondai.includes('問題4')) origM4.push(enriched);
+      else origM5.push(enriched);
+    });
+  });
+
+  const poolL1 = origM1; // 68 items (need 66)
+  const poolL2 = [...origM2, ...EXTRA_M2_LISTENING.map(x => ({ ...x, audioFile: `./audio/${x.id}.mp3` }))]; // 34+32=66
+  const poolL3 = origM3; // 34 items (need 33)
+  const poolL4 = [...origM4, ...EXTRA_M4_LISTENING.map(x => ({ ...x, audioFile: `./audio/${x.id}.mp3` }))]; // 34+10=44
+  const poolL5 = [...origM5, ...EXTRA_M5_LISTENING.map(x => ({ ...x, audioFile: `./audio/${x.id}.mp3` }))]; // 68+31=99
+
+  // Shuffle passage/question pools deterministically so Paper #1..#11 are fresh & varied
+  const shuffleCopy = arr => {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  };
+
+  const sSynonyms = shuffleCopy(SYNONYM_QUESTIONS);
+  const sUsages = shuffleCopy(USAGE_QUESTIONS);
+  const sGrammar1 = shuffleCopy(GRAMMAR_SENTENCE_QUESTIONS);
+  const sStars = shuffleCopy(STAR_QUESTIONS);
+  const sShorts = shuffleCopy(SHORT_PASSAGES);
+  const sMids = shuffleCopy(MEDIUM_PASSAGES);
+  const sLongs = shuffleCopy(LONG_PASSAGES);
+  const sInfos = shuffleCopy(INFO_RETRIEVAL_PASSAGES);
+  const sL1 = shuffleCopy(poolL1);
+  const sL2 = shuffleCopy(poolL2);
+  const sL3 = shuffleCopy(poolL3);
+  const sL4 = shuffleCopy(poolL4);
+  const sL5 = shuffleCopy(poolL5);
+
+  const papers = [];
+
+  for (let p = 0; p < 11; p++) {
+    const sched = N3_FULL_SCHEDULE[p];
+    const questions = [];
+    let qNum = 1;
+
+    // Helper to push a Mondai batch with JEES-realistic option shuffling
+    const finalizeMondaiBatch = (batch, k, preferMiddle23 = false) => {
+      const targetSeq = generateJeesAnswerSequence(batch.length, k, rng, preferMiddle23);
+      batch.forEach((qObj, idx) => {
+        permuteQuestionOptions(qObj, targetSeq[idx], rng);
+        questions.push(qObj);
+      });
+    };
+
+    // =========================================================================
+    // BOOKLET 1: 言語知識（文字・語彙） (30 min | 35 Qs: Q1..Q35)
+    // =========================================================================
+    // M1: 8 Qs (Q1..Q8)
+    const bV1 = CURATED_M1_KANJI_READING.slice(p * 8, p * 8 + 8).map(item => {
+      const q = {
+        qNum: qNum++,
+        booklet: 1,
+        section: 'vocab',
+        mondaiId: 'v-m1',
+        mondaiTitle: '問題1　＿＿＿の言葉の読み方として最もよいものを、１・２・３・４から一つ選びなさい。',
+        prompt: item.sentence,
+        targetWord: item.target,
+        hideTargetReading: true,
+        options: [...item.options],
+        answer: item.answer,
+        explanation: item.explanation
+      };
+      q.optionReasons = buildOptionReasons(q, item);
+      q.strategyTip = buildStrategyTip(q, item);
+      return q;
+    });
+    finalizeMondaiBatch(bV1, 4);
+
+    // M2: 6 Qs (Q9..Q14)
+    const bV2 = CURATED_M2_ORTHOGRAPHY.slice(p * 6, p * 6 + 6).map(item => {
+      const q = {
+        qNum: qNum++,
+        booklet: 1,
+        section: 'vocab',
+        mondaiId: 'v-m2',
+        mondaiTitle: '問題2　＿＿＿の言葉を漢字で書くとき、最もよいものを、１・２・３・４から一つ選びなさい。',
+        prompt: item.sentence,
+        targetWord: item.target,
+        options: [...item.options],
+        answer: item.answer,
+        explanation: item.explanation
+      };
+      q.optionReasons = buildOptionReasons(q, item);
+      q.strategyTip = buildStrategyTip(q, item);
+      return q;
+    });
+    finalizeMondaiBatch(bV2, 4);
+
+    // M3: 11 Qs (Q15..Q25)
+    const bV3 = CURATED_M3_CONTEXT.slice(p * 11, p * 11 + 11).map(item => {
+      const q = {
+        qNum: qNum++,
+        booklet: 1,
+        section: 'vocab',
+        mondaiId: 'v-m3',
+        mondaiTitle: '問題3　（　　）に入れるのに最もよいものを、１・２・３・４から一つ選びなさい。',
+        prompt: item.sentence,
+        options: [...item.options],
+        answer: item.answer,
+        explanation: item.explanation
+      };
+      q.optionReasons = buildOptionReasons(q, item);
+      q.strategyTip = buildStrategyTip(q, item);
+      return q;
+    });
+    finalizeMondaiBatch(bV3, 4);
+
+    // M4: 5 Qs (Q26..Q30)
+    const bV4 = sSynonyms.slice(p * 5, p * 5 + 5).map(item => {
+      const q = {
+        qNum: qNum++,
+        booklet: 1,
+        section: 'vocab',
+        mondaiId: 'v-m4',
+        mondaiTitle: '問題4　＿＿＿の言葉に意味が最も近いものを、１・２・３・４から一つ選びなさい。',
+        prompt: item.sentence,
+        targetWord: item.target,
+        options: [...item.options],
+        answer: item.answer,
+        explanation: item.explanation
+      };
+      q.optionReasons = buildOptionReasons(q, item);
+      q.strategyTip = buildStrategyTip(q, item);
+      return q;
+    });
+    finalizeMondaiBatch(bV4, 4);
+
+    // M5: 5 Qs (Q31..Q35)
+    const bV5 = sUsages.slice(p * 5, p * 5 + 5).map(item => {
+      const q = {
+        qNum: qNum++,
+        booklet: 1,
+        section: 'vocab',
+        mondaiId: 'v-m5',
+        mondaiTitle: '問題5　次の言葉の使い方として最もよいものを、１・２・３・４から一つ選びなさい。',
+        prompt: `【 ${item.word} 】`,
+        options: [...item.options],
+        answer: item.answer,
+        explanation: item.explanation
+      };
+      q.optionReasons = buildOptionReasons(q, item);
+      q.strategyTip = buildStrategyTip(q, item);
+      return q;
+    });
+    finalizeMondaiBatch(bV5, 4);
+
+    // =========================================================================
+    // BOOKLET 2: 言語知識（文法）・読解 (70 min | 38 Qs: Q36..Q73)
+    // =========================================================================
+    // Grammar M1: 13 Qs (Q36..Q48)
+    const bG1 = sGrammar1.slice(p * 13, p * 13 + 13).map(item => {
+      const q = {
+        qNum: qNum++,
+        booklet: 2,
+        section: 'grammar',
+        mondaiId: 'g-m1',
+        mondaiTitle: '問題1　次の文の（　　）に入れるのに最もよいものを、１・２・３・４から一つ選びなさい。',
+        prompt: item.sentence,
+        options: [...item.options],
+        answer: item.answer,
+        explanation: item.explanation
+      };
+      q.optionReasons = buildOptionReasons(q, item);
+      q.strategyTip = buildStrategyTip(q, item);
+      return q;
+    });
+    finalizeMondaiBatch(bG1, 4);
+
+    // Grammar M2 ★: 5 Qs (Q49..Q53) — 91% Slot 3 matching real JLPT N3!
+    const bG2 = sStars.slice(p * 5, p * 5 + 5).map((item, idx) => {
+      // Place ★ in Slot 3 on 9/10 items (real N3 = 92% Slot 3, 8% Slot 2)
+      const starPos = (p * 5 + idx) % 11 === 4 ? 2 : 3;
+      const newAns = item.correctOrder[starPos - 1];
+      const q = {
+        qNum: qNum++,
+        booklet: 2,
+        section: 'grammar',
+        mondaiId: 'g-m2',
+        mondaiTitle: '問題2　次の文の ＿＿ に入る最もよいものを、１・２・３・４から一つ選びなさい。',
+        type: 'star',
+        prefix: item.prefix,
+        suffix: item.suffix,
+        starPosition: starPos,
+        correctOrder: [...item.correctOrder],
+        prompt: `${item.prefix} ${[1, 2, 3, 4].map(pos => (pos === starPos ? '＿★＿' : '＿＿')).join(' ')} ${item.suffix}`,
+        options: [...item.options],
+        answer: newAns,
+        explanation: item.explanation
+      };
+      q.optionReasons = buildOptionReasons(q, item);
+      q.strategyTip = buildStrategyTip(q, item);
+      return q;
+    });
+    finalizeMondaiBatch(bG2, 4);
+
+    // Grammar M3 Cloze: 4 Qs (Q54..Q57, exact post-2020 4-blank N3 format!)
+    const cloze4 = CLOZE_4BLANK_PASSAGES[p];
+    const bG3 = cloze4.questions.map((cq, idx) => {
+      const q = {
+        qNum: qNum++,
+        booklet: 2,
+        section: 'grammar',
+        mondaiId: 'g-m3',
+        mondaiTitle: '問題3　次の文章を読んで、文章全体の趣旨を踏まえて、[ 19 ] から [ 22 ] の中に入る最もよいものを、１・２・３・４から一つ選びなさい。',
+        passageGroupId: `n3-full-${p + 1}-cloze`,
+        passageText: idx === 0 ? cloze4.passage : null,
+        prompt: `${cq.blank} に入る最もよいものを選びなさい。`,
+        options: [...cq.options],
+        answer: cq.answer,
+        explanation: cq.explanation
+      };
+      q.optionReasons = buildOptionReasons(q, cq);
+      q.strategyTip = buildStrategyTip(q, cq);
+      return q;
+    });
+    finalizeMondaiBatch(bG3, 4);
+
+    // Reading M4 Short: 4 passages × 1 Q = 4 Qs (Q58..Q61)
+    const bR4 = sShorts.slice(p * 4, p * 4 + 4).map((sp, idx) => {
+      const q = {
+        qNum: qNum++,
+        booklet: 2,
+        section: 'reading',
+        mondaiId: 'r-m4',
+        mondaiTitle: '問題4　次の（1）から（4）の文章を読んで、質問に答えなさい。答えは、１・２・３・４から最もよいものを一つ選びなさい。',
+        passageGroupId: `n3-full-${p + 1}-short-${idx + 1}`,
+        passageLabel: `（${idx + 1}）`,
+        passageTitle: sp.title || null,
+        passageStyle: sp.style || 'essay',
+        passageText: sp.passage,
+        prompt: sp.question,
+        options: [...sp.options],
+        answer: sp.answer,
+        explanation: sp.explanation
+      };
+      q.optionReasons = buildOptionReasons(q, sp);
+      q.strategyTip = buildStrategyTip(q, sp);
+      return q;
+    });
+    finalizeMondaiBatch(bR4, 4);
+
+    // Reading M5 Medium: 3 passages × 2 Qs = 6 Qs (Q62..Q67)
+    const bR5 = [];
+    sMids.slice(p * 3, p * 3 + 3).forEach((mp, pIdx) => {
+      mp.questions.forEach((mq, qIdx) => {
+        const q = {
+          qNum: qNum++,
+          booklet: 2,
+          section: 'reading',
+          mondaiId: 'r-m5',
+          mondaiTitle: '問題5　次の（1）から（3）の文章を読んで、後の質問に答えなさい。答えは、１・２・３・４から最もよいものを一つ選びなさい。',
+          passageGroupId: `n3-full-${p + 1}-mid-${pIdx + 1}`,
+          passageLabel: qIdx === 0 ? `（${pIdx + 1}）` : null,
+          passageTitle: qIdx === 0 ? mp.title : null,
+          passageText: qIdx === 0 ? mp.passage : null,
+          prompt: mq.prompt,
+          options: [...mq.options],
+          answer: mq.answer,
+          explanation: mq.explanation
+        };
+        q.optionReasons = buildOptionReasons({ ...q, passageText: mp.passage }, mq);
+        q.strategyTip = buildStrategyTip(q, mq);
+        bR5.push(q);
+      });
+    });
+    finalizeMondaiBatch(bR5, 4);
+
+    // Reading M6 Long: 2 passages × 2 Qs = 4 Qs (Q68..Q71)
+    const bR6 = [];
+    sLongs.slice(p * 2, p * 2 + 2).forEach((lp, pIdx) => {
+      lp.questions.forEach((lq, qIdx) => {
+        const q = {
+          qNum: qNum++,
+          booklet: 2,
+          section: 'reading',
+          mondaiId: 'r-m6',
+          mondaiTitle: '問題6　次の文章（長文）を読んで、後の質問に答えなさい。答えは、１・２・３・４から最もよいものを一つ選びなさい。',
+          passageGroupId: `n3-full-${p + 1}-long-${pIdx + 1}`,
+          passageLabel: qIdx === 0 ? `（${pIdx + 1}）` : null,
+          passageTitle: qIdx === 0 ? lp.title : null,
+          passageText: qIdx === 0 ? lp.passage : null,
+          prompt: lq.prompt,
+          options: [...lq.options],
+          answer: lq.answer,
+          explanation: lq.explanation
+        };
+        q.optionReasons = buildOptionReasons({ ...q, passageText: lp.passage }, lq);
+        q.strategyTip = buildStrategyTip(q, lq);
+        bR6.push(q);
+      });
+    });
+    finalizeMondaiBatch(bR6, 4);
+
+    // Reading M7 Info Retrieval: 1 flyer × 2 Qs = 2 Qs (Q72..Q73)
+    const infoItem = sInfos[p];
+    const bR7 = infoItem.questions.map((iq, idx) => {
+      const q = {
+        qNum: qNum++,
+        booklet: 2,
+        section: 'reading',
+        mondaiId: 'r-m7',
+        mondaiTitle: '問題7　下の案内やお知らせを読んで、後の質問に答えなさい。答えは、１・２・３・４から最もよいものを一つ選びなさい。',
+        passageGroupId: `n3-full-${p + 1}-info`,
+        passageTitle: idx === 0 ? infoItem.title : null,
+        passageText: idx === 0 ? infoItem.intro : null,
+        passageTable: idx === 0 ? infoItem.table : null,
+        passageNotes: idx === 0 ? infoItem.notes : null,
+        prompt: iq.prompt,
+        options: [...iq.options],
+        answer: iq.answer,
+        explanation: iq.explanation
+      };
+      q.optionReasons = buildOptionReasons({ ...q, passageText: infoItem.intro, passageNotes: infoItem.notes }, iq);
+      q.strategyTip = buildStrategyTip(q, iq);
+      return q;
+    });
+    finalizeMondaiBatch(bR7, 4);
+
+    // =========================================================================
+    // BOOKLET 3: 聴解 (40 min | 28 Qs: Q74..Q101)
+    // =========================================================================
+    const buildListeningBatch = (slice, mondaiTag, kOpts, prefer23 = false) => {
+      const batch = slice.map(lq => {
+        const q = {
+          qNum: qNum++,
+          booklet: 3,
+          section: 'listening',
+          mondaiId: mondaiTag,
+          mondaiTitle: `聴解 ${lq.mondai}　音声を聞いて、最もよいものを一つ選びなさい。`,
+          audioFile: lq.audioFile,
+          listeningIntro: lq.intro,
+          dialogue: lq.dialogue,
+          prompt: lq.question,
+          options: [...lq.options],
+          answer: lq.answer,
+          explanation: lq.explanation
+        };
+        q.optionReasons = buildOptionReasons(q, lq);
+        q.strategyTip = buildStrategyTip(q, lq);
+        return q;
+      });
+      finalizeMondaiBatch(batch, kOpts, prefer23);
+    };
+
+    buildListeningBatch(sL1.slice(p * 6, p * 6 + 6), 'l-問題1', 4, true);
+    buildListeningBatch(sL2.slice(p * 6, p * 6 + 6), 'l-問題2', 4, true);
+    buildListeningBatch(sL3.slice(p * 3, p * 3 + 3), 'l-問題3', 4, true);
+    buildListeningBatch(sL4.slice(p * 4, p * 4 + 4), 'l-問題4', 3, false);
+    buildListeningBatch(sL5.slice(p * 9, p * 9 + 9), 'l-問題5', 3, false);
+
+    papers.push({
+      level: 'N3',
+      format: 'full',
+      day: sched.paper,
+      date: sched.date,
+      tag: sched.tag,
+      labelEn: sched.en,
+      labelJa: sched.ja,
+      durationSeconds: 8400, // 140 minutes total (30m + 70m + 40m)
+      booklets: [
+        { id: 1, title: 'Booklet 1: Vocab (文字・語彙)', durationSeconds: 1800, startQ: 1, endQ: 35 },
+        { id: 2, title: 'Booklet 2: Grammar & Reading (文法・読解)', durationSeconds: 4200, startQ: 36, endQ: 73 },
+        { id: 3, title: 'Booklet 3: Listening (聴解)', durationSeconds: 2400, startQ: 74, endQ: 101 }
+      ],
+      totalQuestions: questions.length,
+      questions
+    });
+  }
+
+  return papers;
+}
+
+const examsN3 = assembleFullLengthN3Exams();
 
 const examsN4 = assembleExamsForLevel({
   level: 'N4',

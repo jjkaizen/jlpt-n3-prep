@@ -22,7 +22,7 @@ function detectInitialLevel() {
 }
 
 // Register Service Worker for offline PWA support on GrapheneOS & auto-refresh when a new build activates
-const DATA_BUILD_VER = 'v20';
+const DATA_BUILD_VER = 'v21';
 if ('serviceWorker' in navigator) {
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -47,10 +47,10 @@ function loadStateForLevel(level) {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && parsed.days) {
-        // One-time fresh exam reset for N3 after Nov 30 shuffle (preserves all Word Deck ratings in parsed.deck!)
-        if (level === 'N3' && !parsed.n3ShuffledNov30) {
+        // One-time fresh exam reset for N3 upgrade to 11 Full-Length Papers (preserves 100% of Word Deck ratings in parsed.deck!)
+        if (level === 'N3' && !parsed.n3FullLengthDec1) {
           parsed.days = {};
-          parsed.n3ShuffledNov30 = true;
+          parsed.n3FullLengthDec1 = true;
           localStorage.setItem(key, JSON.stringify(parsed));
         }
         return parsed;
@@ -59,7 +59,7 @@ function loadStateForLevel(level) {
   } catch (e) {
     console.warn('Failed to parse saved state:', e);
   }
-  return level === 'N3' ? { days: {}, n3ShuffledNov30: true } : { days: {} };
+  return level === 'N3' ? { days: {}, n3FullLengthDec1: true } : { days: {} };
 }
 
 const initialLevel = detectInitialLevel();
@@ -72,7 +72,8 @@ const appState = {
   loadingDeck: false,
   store: loadStateForLevel(initialLevel),
   activeTab: 'daily', // 'daily' | 'deck' | 'progress' | 'exam'
-  currentExamDay: null, // 1..34
+  currentExamDay: null, // 1..11 (N3 Full) or 1..34 (N4 30m)
+  activeBooklet: 1, // 1 | 2 | 3 (for Full-Length 3-Booklet N3)
   timerPaused: false,
   timerInterval: null,
   showJumpDrawer: false,
@@ -81,7 +82,7 @@ const appState = {
   activeWordPopup: null,
   showBackupModal: false,
   // Unlimited Anki Deck Session State
-  deckFilter: 'all', // 'all' | 'weak' | 'kanji' | 'adverb_grammar'
+  deckFilter: 'all', // 'all' | 'weak' | 'yellow' | 'kana' | 'kanji' | 'adverb_grammar'
   deckHideMastered: false,
   deckHideKatakana: true,
   deckViewMode: 'card', // 'card' | 'table'
@@ -282,32 +283,48 @@ function saveStore() {
   }
 }
 
+function getExamByDay(dayNum) {
+  const examsData = getCurrentExams();
+  return examsData.find(e => e.day === dayNum) || null;
+}
+
 function getDayState(dayNum) {
+  const exam = getExamByDay(dayNum);
+  const isFull = exam?.format === 'full';
+  const maxDur = exam?.durationSeconds || (appState.level === 'N3' ? 8400 : 1800);
+  const maxQ = exam?.totalQuestions || (appState.level === 'N3' ? 101 : 20);
+
   if (!appState.store.days[dayNum]) {
     appState.store.days[dayNum] = {
       status: 'not_started',
       answers: {},
       starSlots: {},
-      remainingSeconds: 1800,
+      remainingSeconds: maxDur,
+      bookletTimers: isFull ? { 1: 1800, 2: 4200, 3: 2400 } : null,
+      lastBooklet: 1,
       lastQuestion: 1,
       score: null,
       completedAt: null
     };
   } else {
     const st = appState.store.days[dayNum];
-    if (st.remainingSeconds > 1800) st.remainingSeconds = 1800;
-    if (st.lastQuestion > 20) st.lastQuestion = 1;
+    if (isFull && !st.bookletTimers) {
+      st.bookletTimers = { 1: 1800, 2: 4200, 3: 2400 };
+    }
+    if (st.remainingSeconds > maxDur) st.remainingSeconds = maxDur;
+    if (st.lastQuestion > maxQ) st.lastQuestion = 1;
     if (st.answers) {
       for (const k of Object.keys(st.answers)) {
-        if (Number(k) > 20) delete st.answers[k];
+        if (Number(k) > maxQ) delete st.answers[k];
       }
     }
   }
   return appState.store.days[dayNum];
 }
 
-// Calculate official-style JLPT N3 / N4 scaled score (/180)
+// Calculate official-style JLPT N3 / N4 scaled score (/180) + per-Mondai diagnostic breakdown
 function computeExamScore(exam, answers) {
+  const isFull = exam?.format === 'full';
   let langRaw = 0;
   let langTotal = 0;
   let readWeighted = 0;
@@ -315,18 +332,30 @@ function computeExamScore(exam, answers) {
   let readTotal = 0;
   let listenRaw = 0;
   let listenTotal = 0;
+  const mondaiStats = {}; // mondaiId -> { right, total }
 
   for (const q of exam.questions) {
     const picked = answers[q.qNum];
     const isCorrect = picked === q.answer;
+
+    if (!mondaiStats[q.mondaiId]) mondaiStats[q.mondaiId] = { right: 0, total: 0 };
+    mondaiStats[q.mondaiId].total++;
+    if (isCorrect) mondaiStats[q.mondaiId].right++;
 
     if (q.section === 'vocab' || q.section === 'grammar') {
       langTotal++;
       if (isCorrect) langRaw++;
     } else if (q.section === 'reading') {
       readTotal++;
-      // 4 reading questions weighted to 60 pts: Short(12) + Essay Q1(16) + Essay Q2(16) + Info(16) = 60
-      const weight = q.mondaiId === 'r-m4' ? 12 : 16;
+      // Full-Length N3: 16 Qs -> M4(4×3=12) + M5(6×4=24) + M6(4×4=16) + M7(2×4=8) = 60 pts
+      // 30-Min N4: 4 Qs -> M4(12) + Essay(16×2) + Info(16) = 60 pts
+      const weight = isFull
+        ? q.mondaiId === 'r-m4'
+          ? 3
+          : 4
+        : q.mondaiId === 'r-m4'
+        ? 12
+        : 16;
       if (isCorrect) {
         readRaw++;
         readWeighted += weight;
@@ -360,7 +389,8 @@ function computeExamScore(exam, answers) {
     readRaw,
     readTotal,
     listenRaw,
-    listenTotal
+    listenTotal,
+    mondaiStats
   };
 }
 
@@ -460,73 +490,170 @@ function isTabActivelyFocused() {
   return !document.hidden && document.hasFocus();
 }
 
-// Compute weighted question progress % aligned with the 4 time zones:
-// Zone 1: Q1..7 (Vocab, 7m = 23.33%), Zone 2: Q8..12 (Grammar, 5m = 16.67%),
-// Zone 3: Q13..16 (Reading, 10m = 33.33%), Zone 4: Q17..20 (Listening, 8m = 26.67%)
-function computeWeightedQuestionProgressPct(answers) {
-  let pct = 0;
-  for (const k of Object.keys(answers || {})) {
-    const q = Number(k);
-    if (q >= 1 && q <= 7) pct += 23.3333 / 7;
-    else if (q >= 8 && q <= 12) pct += 16.6667 / 5;
-    else if (q >= 13 && q <= 16) pct += 33.3333 / 4;
-    else if (q >= 17 && q <= 20) pct += 26.6667 / 4;
-  }
-  return Math.min(100, Math.round(pct * 10) / 10);
-}
+// Compute booklet-specific or 30-min weighted question progress % & time target
+function getPacingConfig(exam, st) {
+  if (exam?.format === 'full') {
+    const bId = appState.activeBooklet || 1;
+    const bMeta = exam.booklets?.find(b => b.id === bId) || { id: 1, durationSeconds: 1800, startQ: 1, endQ: 35 };
+    const totalSec = bMeta.durationSeconds;
+    const remSec = st.bookletTimers ? st.bookletTimers[bId] ?? totalSec : totalSec;
+    const elapsed = Math.max(0, totalSec - remSec);
+    const ans = st.answers || {};
 
-function getCurrentTimeZoneTarget(remainingSeconds) {
-  const elapsed = Math.max(0, 1800 - remainingSeconds);
-  if (elapsed < 420) return 'Target: 語彙 Q1–7 (Finish by 23:00 left / 7m)';
-  if (elapsed < 720) return 'Target: 文法 Q8–12 (Finish by 18:00 left / 12m)';
-  if (elapsed < 1320) return 'Target: 読解 Q13–16 (Finish by 08:00 left / 22m)';
-  return 'Target: 聴解 Q17–20 (Finish by 00:00 / 30m)';
+    let bAnswered = 0;
+    const bTotal = bMeta.endQ - bMeta.startQ + 1;
+    let qPct = 0;
+
+    for (let q = bMeta.startQ; q <= bMeta.endQ; q++) {
+      if (ans[q] !== undefined) {
+        bAnswered++;
+        if (bId === 1) {
+          // 30m Vocab: M1-M2 (Q1-14, 10m=33.3%), M3 (Q15-25, 10m=33.3%), M4-M5 (Q26-35, 10m=33.3%)
+          if (q <= 14) qPct += 33.33 / 14;
+          else if (q <= 25) qPct += 33.33 / 11;
+          else qPct += 33.34 / 10;
+        } else if (bId === 2) {
+          // 70m Grammar+Reading (2-Timestamp Plan):
+          // Grammar Q36-57 (17m = 24.3%), M7 Flyer Q72-73 (6m = 8.6%), M4-M5 Q58-67 (30m = 42.8%), M6 Long Q68-71 (17m = 24.3%)
+          if (q <= 57) qPct += 24.29 / 22;
+          else if (q >= 72) qPct += 8.57 / 2;
+          else if (q <= 67) qPct += 42.86 / 10;
+          else qPct += 24.28 / 4;
+        } else {
+          // 40m Listening: M1 (Q74-79, 10m=25%), M2-M3 (Q80-88, 14m=35%), M4-M5 3-opt (Q89-101, 16m=40%)
+          if (q <= 79) qPct += 25 / 6;
+          else if (q <= 88) qPct += 35 / 9;
+          else qPct += 40 / 13;
+        }
+      }
+    }
+
+    let targetText = '';
+    let ticks = [];
+    let zones = [];
+    if (bId === 1) {
+      if (elapsed < 600) targetText = 'Booklet 1 Target: M1–M2 Kanji (by 20:00 left / 10m)';
+      else if (elapsed < 1200) targetText = 'Booklet 1 Target: M3 Context (by 10:00 left / 20m)';
+      else targetText = 'Booklet 1 Target: M4–M5 Synonyms/Usage (finish by 00:00)';
+      ticks = [33.33, 66.67];
+      zones = [
+        { w: 33.33, text: 'M1–M2 漢字 · <b>by 10m</b>' },
+        { w: 33.33, text: 'M3 文脈 · <b>by 20m</b>' },
+        { w: 33.34, text: 'M4–M5 類義/用法 · <b>by 30m</b>' }
+      ];
+    } else if (bId === 2) {
+      if (elapsed < 1020) targetText = '⏱ TIMESTAMP 1: Grammar Q36–57 (HARD STOP at 53:00 left / 17m!)';
+      else if (elapsed < 1380) targetText = '⚡ TIMESTAMP 2: Jump to M7 Flyer Q72–73 FIRST (by 47:00 left / 23m)';
+      else if (elapsed < 3180) targetText = 'Target: Reading M4 Short → M5 Medium Q58–67 (by 17:00 left)';
+      else targetText = 'Target: Reading M6 Long Q68–71 + Review (finish by 00:00)';
+      ticks = [24.29, 32.86, 75.71];
+      zones = [
+        { w: 24.29, text: '文法 Q36–57 · <b>17m STOP</b>' },
+        { w: 8.57, text: '<b>M7</b> 23m' },
+        { w: 42.85, text: '短文/中文 Q58–67 · <b>by 53m</b>' },
+        { w: 24.29, text: '長文 Q68–71 · <b>by 70m</b>' }
+      ];
+    } else {
+      if (elapsed < 600) targetText = 'Listening M1 Task (85% 1st-proposal trap · prefer 2/3 on ties)';
+      else if (elapsed < 1440) targetText = 'Listening M2–M3 Point/Gist (listen for 実は/でも · prefer 2/3)';
+      else targetText = 'Listening M4–M5 (3 OPTIONS ONLY — NEVER 4! Drop echo word)';
+      ticks = [25, 60];
+      zones = [
+        { w: 25, text: 'M1 課題 (4択) · <b>10m</b>' },
+        { w: 35, text: 'M2–M3 (4択) · <b>24m</b>' },
+        { w: 40, text: 'M4–M5 (<b>3択のみ!</b>) · <b>40m</b>' }
+      ];
+    }
+
+    return {
+      totalSec,
+      remSec,
+      elapsed,
+      totalMins: Math.round(totalSec / 60),
+      qPct: Math.min(100, Math.round(qPct * 10) / 10),
+      timePct: Math.min(100, (elapsed / totalSec) * 100),
+      answeredLabel: `${bAnswered} / ${bTotal}`,
+      targetText,
+      ticks,
+      zones
+    };
+  }
+
+  // Standard 30-Minute Paper (N4)
+  const totalSec = 1800;
+  const remSec = st.remainingSeconds ?? 1800;
+  const elapsed = Math.max(0, totalSec - remSec);
+  let qPct = 0;
+  let answeredCount = 0;
+  for (const k of Object.keys(st.answers || {})) {
+    const q = Number(k);
+    answeredCount++;
+    if (q >= 1 && q <= 7) qPct += 23.3333 / 7;
+    else if (q >= 8 && q <= 12) qPct += 16.6667 / 5;
+    else if (q >= 13 && q <= 16) qPct += 33.3333 / 4;
+    else if (q >= 17 && q <= 20) qPct += 26.6667 / 4;
+  }
+  let targetText = 'Target: 聴解 Q17–20 (Finish by 00:00 / 30m)';
+  if (elapsed < 420) targetText = 'Target: 語彙 Q1–7 (Finish by 23:00 left / 7m)';
+  else if (elapsed < 720) targetText = 'Target: 文法 Q8–12 (Finish by 18:00 left / 12m)';
+  else if (elapsed < 1320) targetText = 'Target: 読解 Q13–16 (Finish by 08:00 left / 22m)';
+
+  return {
+    totalSec,
+    remSec,
+    elapsed,
+    totalMins: 30,
+    qPct: Math.min(100, Math.round(qPct * 10) / 10),
+    timePct: Math.min(100, (elapsed / totalSec) * 100),
+    answeredLabel: `${answeredCount} / ${exam?.totalQuestions || 20}`,
+    targetText,
+    ticks: [23.33, 40.0, 73.33],
+    zones: [
+      { w: 23.33, text: '語彙 Q1–7 · <b>by 7m</b>' },
+      { w: 16.67, text: '文法 Q8–12 · <b>by 12m</b>' },
+      { w: 33.33, text: '読解 Q13–16 · <b>by 22m</b>' },
+      { w: 26.67, text: '聴解 Q17–20 · <b>by 30m</b>' }
+    ]
+  };
 }
 
 function updateTimerBadgeDom() {
   if (!appState.currentExamDay) return;
+  const exam = getExamByDay(appState.currentExamDay);
+  if (!exam) return;
   const cur = getDayState(appState.currentExamDay);
+  const pc = getPacingConfig(exam, cur);
+
   const timerEl = document.getElementById('live-timer-val');
   const boxEl = document.getElementById('live-timer-box');
   if (timerEl) {
-    timerEl.textContent = formatTime(cur.remainingSeconds);
+    timerEl.textContent = formatTime(pc.remSec);
   }
   if (boxEl) {
-    if (appState.timerPaused) {
-      boxEl.classList.add('paused');
-    } else {
-      boxEl.classList.remove('paused');
-    }
+    boxEl.classList.toggle('paused', appState.timerPaused);
+    boxEl.classList.toggle('urgent', pc.remSec < 300);
   }
-
-  // Update Time Pacing Bar & Target Pill in real time
-  const elapsed = Math.max(0, 1800 - cur.remainingSeconds);
-  const timePct = Math.min(100, (elapsed / 1800) * 100);
-  const qPct = computeWeightedQuestionProgressPct(cur.answers);
 
   const timeFillEl = document.getElementById('live-time-bar-fill');
   if (timeFillEl) {
-    timeFillEl.style.width = `${timePct.toFixed(1)}%`;
-    if (timePct > qPct + 6) {
-      timeFillEl.classList.add('behind');
-    } else {
-      timeFillEl.classList.remove('behind');
-    }
+    timeFillEl.style.width = `${pc.timePct.toFixed(1)}%`;
+    timeFillEl.classList.toggle('behind', pc.timePct > pc.qPct + 6);
   }
 
   const timeLabelEl = document.getElementById('live-time-bar-label');
   if (timeLabelEl) {
-    timeLabelEl.textContent = `⏱ ${Math.floor(elapsed / 60)}m / 30m`;
+    timeLabelEl.textContent = `⏱ ${Math.floor(pc.elapsed / 60)}m / ${pc.totalMins}m`;
   }
 
   const targetEl = document.getElementById('live-pace-target-text');
   if (targetEl) {
-    targetEl.textContent = getCurrentTimeZoneTarget(cur.remainingSeconds);
+    targetEl.textContent = pc.targetText;
   }
 }
 
 function startExamTimer(dayNum) {
   stopExamTimer();
+  const exam = getExamByDay(dayNum);
   const st = getDayState(dayNum);
   if (st.status === 'completed') return;
   if (st.status === 'not_started') {
@@ -554,7 +681,16 @@ function startExamTimer(dayNum) {
       stopExamTimer();
       return;
     }
-    if (cur.remainingSeconds > 0) {
+    if (exam?.format === 'full' && cur.bookletTimers) {
+      const bId = appState.activeBooklet || 1;
+      if (cur.bookletTimers[bId] > 0) {
+        cur.bookletTimers[bId]--;
+        cur.remainingSeconds =
+          (cur.bookletTimers[1] || 0) + (cur.bookletTimers[2] || 0) + (cur.bookletTimers[3] || 0);
+        updateTimerBadgeDom();
+        if (cur.bookletTimers[bId] % 5 === 0) saveStore();
+      }
+    } else if (cur.remainingSeconds > 0) {
       cur.remainingSeconds--;
       updateTimerBadgeDom();
       if (cur.remainingSeconds % 5 === 0) {
@@ -716,14 +852,17 @@ function renderDailyListScreen() {
   }
   const avgScore = completedCount > 0 ? Math.round(totalScoreSum / completedCount) : null;
 
+  const isFullSuite = examsData[0]?.format === 'full';
+  const totalPapersCount = examsData.length;
+
   let heroActionBtn = '';
   if (recState.status === 'in_progress') {
     heroActionBtn = `<button class="btn-primary btn-resume" data-action="open-exam" data-day="${recExam.day}">
-      ▶ Resume ${appState.level} Day ${recExam.day} (Q${recState.lastQuestion || 1} · ${recAnsweredCount}/${recExam.totalQuestions} · ${formatTime(recState.remainingSeconds)} left)
+      ▶ Resume ${appState.level} Paper #${recExam.day} (Q${recState.lastQuestion || 1} · ${recAnsweredCount}/${recExam.totalQuestions} · ${formatTime(recState.remainingSeconds)} left)
     </button>`;
   } else {
     heroActionBtn = `<button class="btn-primary" data-action="open-exam" data-day="${recExam.day}">
-      ▶ Start ${appState.level} Day ${recExam.day} Paper (${recExam.labelEn} · 30 min)
+      ▶ Start ${appState.level} Paper #${recExam.day} (${isFullSuite ? 'Full 140m · 101 Qs' : '30 min · 20 Qs'})
     </button>`;
   }
 
@@ -733,16 +872,25 @@ function renderDailyListScreen() {
       const answeredCount = Object.keys(st.answers).length;
       const pct = Math.round((answeredCount / exam.totalQuestions) * 100);
       const isCurrent = exam.day === recDayNum;
+      const isFull = exam.format === 'full';
 
-      let badgeHtml = `<span class="badge badge-not-started">Not Started · 30:00</span>`;
-      let scoreSummaryHtml = `<span>20 Questions (Vocab 7 · Grammar 5 · Reading 4 · Listening 4)</span>`;
-      let actionButtonsHtml = `<button class="btn-primary" data-action="open-exam" data-day="${exam.day}">Start 30m Paper</button>`;
+      let badgeHtml = isFull
+        ? `<span class="badge badge-not-started">Full Exam · 140 min (30m + 70m + 40m)</span>`
+        : `<span class="badge badge-not-started">Not Started · 30:00</span>`;
+      let scoreSummaryHtml = isFull
+        ? `<span>101 Qs (Booklet 1: Vocab 35 · Booklet 2: Grammar 22 + Reading 16 · Booklet 3: Listening 28)</span>`
+        : `<span>20 Questions (Vocab 7 · Grammar 5 · Reading 4 · Listening 4)</span>`;
+      let actionButtonsHtml = `<button class="btn-primary" data-action="open-exam" data-day="${exam.day}">${
+        isFull ? 'Start Full Paper' : 'Start 30m Paper'
+      }</button>`;
 
       if (st.status === 'in_progress') {
         badgeHtml = `<span class="badge badge-progress">In Progress · ${answeredCount}/${exam.totalQuestions} Answered · ${formatTime(
           st.remainingSeconds
         )} left</span>`;
-        scoreSummaryHtml = `<span>Paused at Question ${st.lastQuestion || 1} — Ready to resume anytime</span>`;
+        scoreSummaryHtml = `<span>Paused at Question ${st.lastQuestion || 1}${
+          isFull ? ` (Booklet ${st.lastBooklet || 1})` : ''
+        } — Ready to resume anytime</span>`;
         actionButtonsHtml = `<button class="btn-primary btn-resume" data-action="open-exam" data-day="${exam.day}">Resume (Q${
           st.lastQuestion || 1
         }) →</button>`;
@@ -751,10 +899,10 @@ function renderDailyListScreen() {
         badgeHtml = sc.passed
           ? `<span class="badge badge-pass">PASS 合格 · ${sc.totalScore} / 180</span>`
           : `<span class="badge badge-fail">SCORE · ${sc.totalScore} / 180 (Need ${passMark})</span>`;
-        scoreSummaryHtml = `<span>言語知識 <b>${sc.langScore}/60</b> · 読解 <b>${sc.readScore}/60</b> · 聴解 <b>${sc.listenScore}/60</b></span>`;
+        scoreSummaryHtml = `<span>言語知識 <b>${sc.langScore}/60</b> (${sc.langRaw}/${sc.langTotal}) · 読解 <b>${sc.readScore}/60</b> (${sc.readRaw}/${sc.readTotal}) · 聴解 <b>${sc.listenScore}/60</b> (${sc.listenRaw}/${sc.listenTotal})</span>`;
         actionButtonsHtml = `
-          <button class="btn-secondary" data-action="open-exam" data-day="${exam.day}">Review Paper</button>
-          <button class="btn-secondary" data-action="reset-day" data-day="${exam.day}" title="Reset and retake this day">Retake</button>
+          <button class="btn-secondary" data-action="open-exam" data-day="${exam.day}">🎯 Review & Tips</button>
+          <button class="btn-secondary" data-action="reset-day" data-day="${exam.day}" title="Reset and retake this paper">Retake</button>
         `;
       }
 
@@ -764,7 +912,7 @@ function renderDailyListScreen() {
         }">
           <div class="day-left">
             <div class="day-num-box">
-              <span class="d-small">${appState.level} D</span>
+              <span class="d-small">${appState.level} #</span>
               <span class="d-big">${exam.day}</span>
             </div>
             <div class="day-info">
@@ -795,10 +943,18 @@ function renderDailyListScreen() {
     <div class="hero-banner">
       <div class="hero-top">
         <div>
-          <span class="hero-eyebrow">NEXT UP · 30-MINUTE SCALED JLPT ${appState.level} EXAM</span>
-          <h1 class="hero-title">${appState.level} Day ${recExam.day}: ${esc(recExam.labelEn)}（${esc(recExam.labelJa)}）</h1>
+          <span class="hero-eyebrow">${
+            isFullSuite
+              ? `FINAL WEEK SPRINT · 11 FULL-LENGTH JLPT ${appState.level} PAPERS (140 MIN · 101 QS)`
+              : `NEXT UP · 30-MINUTE SCALED JLPT ${appState.level} EXAM`
+          }</span>
+          <h1 class="hero-title">${esc(recExam.labelEn)}（${esc(recExam.labelJa)}）</h1>
           <p class="hero-desc">
-            20 exam-style questions in 30 minutes. Start and stop whenever you want—timer auto-pauses when you leave the tab. Tap any Japanese word to open it in <b>jpdb.io</b>.
+            ${
+              isFullSuite
+                ? `Authentic 3-booklet JLPT N3 exam simulation (<b>30m Vocab + 70m Grammar/Reading + 40m Listening</b>). Do 1 booklet at a time or all 3 together—timer auto-pauses when you leave the tab, and grading unlocks full <b>Exam Strategy Tips & Elimination Reviews</b>.`
+                : `20 exam-style questions in 30 minutes. Start and stop whenever you want—timer auto-pauses when you leave the tab. Tap any Japanese word to open it in <b>jpdb.io</b>.`
+            }
           </p>
         </div>
         <div style="display:flex; flex-direction:column; gap:0.45rem; align-items:flex-end;">
@@ -810,8 +966,8 @@ function renderDailyListScreen() {
       </div>
       <div class="hero-stats">
         <div class="stat-pill">
-          <div class="stat-label">${appState.level} DAYS COMPLETED</div>
-          <div class="stat-val">${completedCount} / 34 Days</div>
+          <div class="stat-label">${appState.level} PAPERS COMPLETED</div>
+          <div class="stat-val">${completedCount} / ${totalPapersCount} Papers</div>
         </div>
         <div class="stat-pill">
           <div class="stat-label">AVERAGE SCORE</div>
@@ -834,10 +990,10 @@ function renderDailyListScreen() {
 
     <div class="exam-day-milestone">
       <div>
-        <div style="font-size:0.75rem; font-weight:800; color:#fcd34d; letter-spacing:0.06em;">DAY 35 · TARGET EXAM DAY</div>
+        <div style="font-size:0.75rem; font-weight:800; color:#fcd34d; letter-spacing:0.06em;">TARGET EXAM DAY · SUNDAY DEC 6</div>
         <div style="font-size:1.2rem; font-weight:900; font-family:var(--font-serif);">Sunday, 6 December 2026（12月6日・日曜日）</div>
         <div style="font-size:0.84rem; color:#d4d4d8; margin-top:0.15rem;">
-          Official JLPT ${appState.level} Test Day · Pass Mark: ${passMark} / 180 Total
+          Official JLPT ${appState.level} Test Day · Pass Mark: ${passMark} / 180 Total (Safe Raw Targets: 35/57 LK · 10/16 Reading · 19/28 Listening)
         </div>
       </div>
       <button class="btn-secondary" data-action="switch-tab" data-tab="progress">
@@ -847,42 +1003,67 @@ function renderDailyListScreen() {
   `;
 }
 
-// Render Screen 2: Authentic JLPT Exam Paper View
+// Render Screen 2: Authentic JLPT Exam Paper View (Supports 3-Booklet Full N3 & 30m N4)
 function renderExamPaperScreen() {
   const examsData = getCurrentExams();
   if (!examsData.length) return '';
   const exam = examsData.find(e => e.day === appState.currentExamDay) || examsData[0];
   const st = getDayState(exam.day);
   const isCompleted = st.status === 'completed';
+  const isFull = exam.format === 'full';
+  const activeBooklet = isFull ? appState.activeBooklet || st.lastBooklet || 1 : null;
   const answeredCount = Object.keys(st.answers).length;
   const passMark = getPassMark();
 
-  // Group questions by Section & Mondai
+  // Group questions by Section & Mondai (filter to active booklet in Full-Length mode)
   let lastSection = null;
   let lastMondaiId = null;
 
-  const sectionHeaders = {
-    vocab: {
-      title: '第1部：言語知識（文字・語彙）',
-      meta: '目安時間：7分（全7問 · Q1〜Q7）'
-    },
-    grammar: {
-      title: '第2部：言語知識（文法）・読解 【文法】',
-      meta: '目安時間：5分（全5問 · Q8〜Q12）'
-    },
-    reading: {
-      title: '第2部：言語知識（文法）・読解 【読解】',
-      meta: '目安時間：10分（全4問 · Q13〜Q16）'
-    },
-    listening: {
-      title: '第3部：聴解（リスニング）',
-      meta: '目安時間：8分（全4問 · Q17〜Q20）'
-    }
-  };
+  const sectionHeaders = isFull
+    ? {
+        vocab: {
+          title: '第1冊：言語知識（文字・語彙）',
+          meta: '試験時間：30分（全35問 · Q1〜Q35）'
+        },
+        grammar: {
+          title: '第2冊：言語知識（文法）・読解 【文法】',
+          meta: '目標時間：17分以内！（全22問 · Q36〜Q57）'
+        },
+        reading: {
+          title: '第2冊：言語知識（文法）・読解 【読解】',
+          meta: '目標時間：53分（全16問 · Q58〜Q73 · ※まずQ72–73 情報検索から！）'
+        },
+        listening: {
+          title: '第3冊：聴解（リスニング）',
+          meta: '試験時間：40分（全28問 · Q74〜Q101 · M4/M5は3択のみ！）'
+        }
+      }
+    : {
+        vocab: {
+          title: '第1部：言語知識（文字・語彙）',
+          meta: '目安時間：7分（全7問 · Q1〜Q7）'
+        },
+        grammar: {
+          title: '第2部：言語知識（文法）・読解 【文法】',
+          meta: '目安時間：5分（全5問 · Q8〜Q12）'
+        },
+        reading: {
+          title: '第2部：言語知識（文法）・読解 【読解】',
+          meta: '目安時間：10分（全4問 · Q13〜Q16）'
+        },
+        listening: {
+          title: '第3部：聴解（リスニング）',
+          meta: '目安時間：8分（全4問 · Q17〜Q20）'
+        }
+      };
+
+  const visibleQuestions = isFull
+    ? exam.questions.filter(q => q.booklet === activeBooklet)
+    : exam.questions;
 
   let questionsHtml = '';
 
-  for (const q of exam.questions) {
+  for (const q of visibleQuestions) {
     if (q.section !== lastSection) {
       lastSection = q.section;
       const sh = sectionHeaders[q.section];
@@ -1138,8 +1319,13 @@ function renderExamPaperScreen() {
             }</b>
           </div>
           <div>${esc(q.explanation)}</div>
+          ${
+            q.strategyTip
+              ? `<div class="strategy-tip-banner">${esc(q.strategyTip)}</div>`
+              : ''
+          }
           <div class="elimination-list">
-            <div class="elimination-title">🔍 Process of Elimination (消去法 — Why 1–4 Are Right or Wrong):</div>
+            <div class="elimination-title">🔍 Process of Elimination (消去法 — Why 1–${q.options.length} Are Right or Wrong):</div>
             ${eliminationRows}
           </div>
         </div>
@@ -1171,6 +1357,7 @@ function renderExamPaperScreen() {
       let pills = '';
       for (let n = startQ; n <= endQ; n++) {
         const qObj = exam.questions[n - 1];
+        if (!qObj) continue;
         const picked = st.answers[n];
         let cls = picked !== undefined ? 'answered' : '';
         if (isCompleted) {
@@ -1184,24 +1371,96 @@ function renderExamPaperScreen() {
       `;
     };
 
+    const rangesHtml = isFull
+      ? `
+        ${renderJumpRange('第1冊：文字・語彙 (Booklet 1 · Vocab · Q1–Q35 · 30m)', 1, 35)}
+        ${renderJumpRange('第2冊：文法 (Booklet 2 · Grammar · Q36–Q57 · ≤17m)', 36, 57)}
+        ${renderJumpRange('第2冊：読解 (Booklet 2 · Reading · Q58–Q73 · 53m — Do Q72–73 FIRST!)', 58, 73)}
+        ${renderJumpRange('第3冊：聴解 (Booklet 3 · Listening · Q74–Q101 · 40m)', 74, 101)}
+      `
+      : `
+        ${renderJumpRange('第1部：文字・語彙 (Vocabulary · Q1–Q7 · ~7m)', 1, 7)}
+        ${renderJumpRange('第2部：文法 (Grammar · Q8–Q12 · ~5m)', 8, 12)}
+        ${renderJumpRange('第2部：読解 (Reading · Q13–Q16 · ~10m)', 13, 16)}
+        ${renderJumpRange('第3部：聴解 (Listening · Q17–Q20 · ~8m)', 17, 20)}
+      `;
+
     jumpDrawerHtml = `
       <div class="q-jump-drawer">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.35rem;">
           <b style="font-size:0.86rem;">Question Navigator (Tap to Jump · Progress Saved Automatically)</b>
           <button class="btn-secondary" style="padding:0.2rem 0.55rem;" data-action="toggle-jump-drawer">Close ✕</button>
         </div>
-        ${renderJumpRange('第1部：文字・語彙 (Vocabulary · Q1–Q7 · ~7m)', 1, 7)}
-        ${renderJumpRange('第2部：文法 (Grammar · Q8–Q12 · ~5m)', 8, 12)}
-        ${renderJumpRange('第2部：読解 (Reading · Q13–Q16 · ~10m)', 13, 16)}
-        ${renderJumpRange('第3部：聴解 (Listening · Q17–Q20 · ~8m)', 17, 20)}
+        ${rangesHtml}
       </div>
     `;
   }
 
-  // Score Report Banner if Completed
+  // Score Report Banner + Personalized Exam Strategy Coaching if Completed
   let scoreReportHtml = '';
   if (isCompleted && st.score) {
     const sc = st.score;
+    const ms = sc.mondaiStats || {};
+    const coachingBullets = [];
+
+    if (isFull) {
+      if (sc.readRaw < 10) {
+        coachingBullets.push(
+          `<b>Reading Bottleneck (${sc.readRaw}/16 raw — Safe Pass Target: ≥10/16):</b> Reading is the #1 N3 fail point (~3.5–4 scaled pts per question!). Enforce the <b>Minute-17 Hard Stop on Grammar</b> so you always keep 53 minutes for Reading.`
+        );
+      }
+      if (ms['r-m7'] && ms['r-m7'].right < ms['r-m7'].total) {
+        coachingBullets.push(
+          `<b>Missed Flyer Points (M7 情報検索: ${ms['r-m7'].right}/${ms['r-m7'].total}):</b> Jump to M7 <b>FIRST at Minute 17</b> while fresh (~8 easy scaled pts!). Extract the 3–4 constraints first, then always read the <b>※ / ただし</b> footnotes.`
+        );
+      }
+      if (ms['v-m1'] && ms['v-m1'].right < ms['v-m1'].total - 1) {
+        coachingBullets.push(
+          `<b>Kanji Reading 2×2 Grids (M1: ${ms['v-m1'].right}/${ms['v-m1'].total}):</b> 5/8 questions are exact <b>2×2 grids</b> (Left Kanji × Right Kanji). Solve the ONE kanji you know from speaking to kill 2 options instantly, and watch long vs. short vowels (う/い).`
+        );
+      }
+      if (ms['g-m2'] && ms['g-m2'].right < ms['g-m2'].total - 1) {
+        coachingBullets.push(
+          `<b>★ Sentence Scramble (M2: ${ms['g-m2'].right}/${ms['g-m2'].total}):</b> Lock Slot 4 (Right Boundary) & Slot 1 (Left Boundary) first, then fuse any 2-tile fixed frame. Remember ★ sits in Slot 3 ~92% of the time on real N3.`
+        );
+      }
+      if (ms['l-問題1'] && ms['l-問題1'].right < ms['l-問題1'].total - 1) {
+        coachingBullets.push(
+          `<b>Listening M1 Reversals (${ms['l-問題1'].right}/${ms['l-問題1'].total}):</b> The 1st action chronologically proposed in the dialogue is <b>wrong 85% of the time</b>. Lock onto <b>まず / 〜てから / その前に</b> — don't blindly pick the last thing mentioned at the end!`
+        );
+      }
+      if (ms['l-問題5'] && ms['l-問題5'].right < ms['l-問題5'].total - 2) {
+        coachingBullets.push(
+          `<b>Listening M5 Quick Response (${ms['l-問題5'].right}/${ms['l-問題5'].total}):</b> Immediately cross out any reply awkwardly repeating a content word from the prompt (<b>86% wrong</b>), rest your finger over Column 4 (3 options only!), and trust your spoken ear.`
+        );
+      }
+      if (coachingBullets.length === 0) {
+        coachingBullets.push(
+          `<b>Strong Paper!</b> You cleared the core accuracy targets across sections. Review any red-flagged questions below using each question's <b>🎯 Strategy Tip</b> and <b>Process of Elimination</b>.`
+        );
+      }
+    }
+
+    const coachingBoxHtml = isFull
+      ? `
+        <div class="coaching-summary-box">
+          <h3>🎯 Post-Exam Strategy & Gaming Review (Based on Your Mistakes)</h3>
+          <ul>
+            ${coachingBullets.map(b => `<li>${b}</li>`).join('')}
+          </ul>
+          <details class="cheatsheet-details">
+            <summary>⚡ Open Sunday Exam-Day Quick-Cheat Sheet (Data-Backed Tie-Breakers & Timing)</summary>
+            <ul style="margin-top:0.45rem;">
+              <li><b>Universal Tie-Breaker (ONLY on 50/50 or blind guesses — NEVER override a Japanese hunch!):</b> (1) Inside the <b>same 問題</b>, avoid repeating your previous confident answer (13.3% repeat rate; 0 four-in-a-row runs across 2,446 real Qs). (2) Written default: <b>3</b> (or <b>2</b> if previous was 3). (3) Listening M1–M3 (4-opt): prefer <b>2 or 3</b> (58.8% invariant). (4) Listening M4–M5 (3-opt ONLY): <b>NEVER mark 4</b>; default to <b>2</b>.</li>
+              <li><b>Booklet 2 Two-Timestamp Plan (70 min):</b> Hard stop Grammar at <b>Minute 17</b> (bubble placeholder 3s on any unfinished Grammar Qs) → Jump straight to back page <b>M7 情報検索</b> (point at exact row numbers on the bubble sheet!) → Work <b>M4 → M5 → M6</b> with 47 mins left.</li>
+              <li><b>Reading Myths to IGNORE:</b> Do <i>NOT</i> blindly delete <code>だけ/しか</code> (29% correct in N3!). Do <i>NOT</i> assume the longest option is right (only 17% correct!). Follow <b>Question First → 確かに A (Trap) → しかし / でも / つまり B (Answer)</b>.</li>
+              <li><b>Safe Raw Pass Benchmarks (for 95+/180):</b> Language Knowledge <b>≥35/57</b> · Reading <b>≥10/16</b> (floor ≥8/16) · Listening <b>≥19/28</b> (floor ≥15/28).</li>
+            </ul>
+          </details>
+        </div>
+      `
+      : '';
+
     scoreReportHtml = `
       <div class="score-report-card">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem;">
@@ -1227,32 +1486,58 @@ function renderExamPaperScreen() {
             <div style="font-size:0.74rem; color:var(--ink-muted); font-weight:700;">言語知識（文字・語彙・文法）</div>
             <div style="font-size:1.25rem; font-weight:900;">${sc.langScore} / 60 点</div>
             <div style="font-size:0.76rem; color:${sc.langScore >= 19 ? 'var(--pass)' : 'var(--fail)'};">
-              Raw: ${sc.langRaw}/${sc.langTotal} (${sc.langScore >= 19 ? '✓ 基準点19点以上' : '✗ 基準点19点未満'})
+              Raw: ${sc.langRaw}/${sc.langTotal}${isFull ? ' (Safe ≥35)' : ''} · ${sc.langScore >= 19 ? '✓ ≥19' : '✗ <19'}
             </div>
           </div>
           <div class="score-sec-box">
             <div style="font-size:0.74rem; color:var(--ink-muted); font-weight:700;">読解（Reading Comprehension）</div>
             <div style="font-size:1.25rem; font-weight:900;">${sc.readScore} / 60 点</div>
             <div style="font-size:0.76rem; color:${sc.readScore >= 19 ? 'var(--pass)' : 'var(--fail)'};">
-              Raw: ${sc.readRaw}/${sc.readTotal} (${sc.readScore >= 19 ? '✓ 基準点19点以上' : '✗ 基準点19点未満'})
+              Raw: ${sc.readRaw}/${sc.readTotal}${isFull ? ' (Safe ≥10)' : ''} · ${sc.readScore >= 19 ? '✓ ≥19' : '✗ <19'}
             </div>
           </div>
           <div class="score-sec-box">
             <div style="font-size:0.74rem; color:var(--ink-muted); font-weight:700;">聴解（Listening）</div>
             <div style="font-size:1.25rem; font-weight:900;">${sc.listenScore} / 60 点</div>
             <div style="font-size:0.76rem; color:${sc.listenScore >= 19 ? 'var(--pass)' : 'var(--fail)'};">
-              Raw: ${sc.listenRaw}/${sc.listenTotal} (${sc.listenScore >= 19 ? '✓ 基準点19点以上' : '✗ 基準点19点未満'})
+              Raw: ${sc.listenRaw}/${sc.listenTotal}${isFull ? ' (Safe ≥19)' : ''} · ${sc.listenScore >= 19 ? '✓ ≥19' : '✗ <19'}
             </div>
           </div>
         </div>
+        ${coachingBoxHtml}
       </div>
     `;
   }
 
-  const qWeightedPct = computeWeightedQuestionProgressPct(st.answers);
-  const elapsedSeconds = Math.max(0, 1800 - st.remainingSeconds);
-  const timeElapsedPct = Math.min(100, (elapsedSeconds / 1800) * 100);
-  const isBehindPace = timeElapsedPct > qWeightedPct + 6;
+  const pc = getPacingConfig(exam, st);
+  const isBehindPace = pc.timePct > pc.qPct + 6;
+  const ticksHtml = pc.ticks.map(t => `<div class="pacing-tick" style="left:${t}%;"></div>`).join('');
+  const zonesHtml = pc.zones
+    .map(z => `<div class="pacing-zone-item" style="width:${z.w}%;">${z.text}</div>`)
+    .join('');
+
+  // 3-Booklet Switcher HTML for Full-Length N3 papers
+  let bookletSwitcherHtml = '';
+  if (isFull && exam.booklets) {
+    const bBtns = exam.booklets
+      .map(b => {
+        let bDone = 0;
+        const bCount = b.endQ - b.startQ + 1;
+        for (let qn = b.startQ; qn <= b.endQ; qn++) {
+          if (st.answers[qn] !== undefined) bDone++;
+        }
+        const shortName = b.id === 1 ? '1. Vocab 30m' : b.id === 2 ? '2. Gram+Read 70m' : '3. Listen 40m';
+        return `<button type="button" class="booklet-tab-btn ${
+          activeBooklet === b.id ? 'active' : ''
+        }" data-action="switch-booklet" data-booklet="${b.id}">${shortName} (${bDone}/${bCount})</button>`;
+      })
+      .join('');
+    const m7JumpBtn =
+      activeBooklet === 2
+        ? `<button type="button" class="booklet-tab-btn m7-jump-btn" data-action="jump-to-q" data-qnum="72">⚡ Jump to M7 Flyer (Q72–73)</button>`
+        : '';
+    bookletSwitcherHtml = `<div class="booklet-switcher-row">${bBtns}${m7JumpBtn}</div>`;
+  }
 
   return `
     <div class="exam-sticky-bar">
@@ -1261,11 +1546,11 @@ function renderExamPaperScreen() {
           <button class="btn-secondary" data-action="pause-and-exit" title="Save progress and return to Daily List">
             ← Save & Exit
           </button>
-          <span style="font-weight:800; font-size:0.88rem;">${appState.level} · Day ${exam.day} (${esc(exam.labelJa)})</span>
+          <span style="font-weight:800; font-size:0.88rem;">${appState.level} #${exam.day} (${esc(exam.labelJa)})</span>
           ${
             !isCompleted
-              ? `<span id="live-pace-target-text" style="font-size:0.74rem; font-weight:700; color:var(--accent); background:var(--accent-bg); padding:0.12rem 0.45rem; border-radius:4px;">${esc(
-                  getCurrentTimeZoneTarget(st.remainingSeconds)
+              ? `<span id="live-pace-target-text" style="font-size:0.72rem; font-weight:700; color:var(--accent); background:var(--accent-bg); padding:0.12rem 0.45rem; border-radius:4px;">${esc(
+                  pc.targetText
                 )}</span>`
               : ''
           }
@@ -1276,13 +1561,13 @@ function renderExamPaperScreen() {
             !isCompleted
               ? `
             <div id="live-timer-box" class="timer-box ${appState.timerPaused ? 'paused' : ''} ${
-                  st.remainingSeconds < 300 ? 'urgent' : ''
+                  pc.remSec < 300 ? 'urgent' : ''
                 }" title="Timer automatically pauses when you switch tabs or close the browser">
               <span>⏱</span>
-              <span id="live-timer-val">${formatTime(st.remainingSeconds)}</span>
+              <span id="live-timer-val">${formatTime(pc.remSec)}</span>
             </div>
           `
-              : `<span class="badge badge-pass">Graded · Review Mode</span>`
+              : `<span class="badge badge-pass">Graded · Review & Tips</span>`
           }
           <button class="btn-secondary" data-action="toggle-jump-drawer">
             📋 ${answeredCount}/${exam.totalQuestions} Qs
@@ -1297,39 +1582,34 @@ function renderExamPaperScreen() {
         </div>
       </div>
 
+      ${bookletSwitcherHtml}
+
       ${
         !isCompleted
           ? `
         <div class="dual-pacing-wrap">
           <div class="pacing-row">
-            <div class="pacing-label">✓ Questions<br/><b>${answeredCount} / ${exam.totalQuestions} Done</b></div>
+            <div class="pacing-label">✓ Questions<br/><b>${pc.answeredLabel} Done</b></div>
             <div class="pacing-track" title="Your Question Progress aligned with section time weights">
-              <div class="pacing-tick" style="left:23.33%;"></div>
-              <div class="pacing-tick" style="left:40.00%;"></div>
-              <div class="pacing-tick" style="left:73.33%;"></div>
-              <div class="pacing-fill-questions" style="width:${qWeightedPct}%;"></div>
+              ${ticksHtml}
+              <div class="pacing-fill-questions" style="width:${pc.qPct}%;"></div>
             </div>
           </div>
 
           <div class="pacing-row">
             <div class="pacing-label">⏱ Time Pace<br/><b id="live-time-bar-label">⏱ ${Math.floor(
-              elapsedSeconds / 60
-            )}m / 30m</b></div>
-            <div class="pacing-track" title="30-Minute Time Pacing with Section Deadlines">
-              <div class="pacing-tick" style="left:23.33%;"></div>
-              <div class="pacing-tick" style="left:40.00%;"></div>
-              <div class="pacing-tick" style="left:73.33%;"></div>
+              pc.elapsed / 60
+            )}m / ${pc.totalMins}m</b></div>
+            <div class="pacing-track" title="Time Pacing with Section Deadlines">
+              ${ticksHtml}
               <div id="live-time-bar-fill" class="pacing-fill-time ${
                 isBehindPace ? 'behind' : ''
-              }" style="width:${timeElapsedPct.toFixed(1)}%;"></div>
+              }" style="width:${pc.timePct.toFixed(1)}%;"></div>
             </div>
           </div>
 
           <div class="pacing-zones-legend">
-            <div class="pacing-zone-item" style="width:23.33%;">語彙 Q1–7 · <b>by 7m</b> (23:00 left)</div>
-            <div class="pacing-zone-item" style="width:16.67%;">文法 Q8–12 · <b>by 12m</b> (18:00)</div>
-            <div class="pacing-zone-item" style="width:33.33%;">読解 Q13–16 · <b>by 22m</b> (08:00 left)</div>
-            <div class="pacing-zone-item" style="width:26.67%;">聴解 Q17–20 · <b>by 30m</b> (00:00)</div>
+            ${zonesHtml}
           </div>
         </div>
       `
@@ -1342,28 +1622,49 @@ function renderExamPaperScreen() {
 
     <div class="exam-booklet">
       <div class="booklet-cover-banner">
-        <div class="b-series">2026年12月6日対策 · 30分短縮実戦模試（第${exam.day}回 / 全34回 · 全20問）</div>
+        <div class="b-series">${
+          isFull
+            ? `2026年12月6日対策 · 本試験フル実戦模試（第${exam.day}回 / 全${examsData.length}回 · 140分・全101問）`
+            : `2026年12月6日対策 · 30分短縮実戦模試（第${exam.day}回 / 全${examsData.length}回 · 全20問）`
+        }</div>
         <div class="b-level">日本語能力試験 ${appState.level}（${esc(exam.labelJa)}）</div>
         <div class="b-meta">
-          💡 <b>Tap any Japanese word</b> in the passages, questions, or choices to open it directly in <b>jpdb.io</b>. Tap the numbered circle <b>(1–4)</b> to choose your answer.
+          💡 <b>Tap any Japanese word</b> to open it in <b>jpdb.io</b>. Tap the numbered circle <b>(1–4)</b> to choose your answer. ${
+            isFull && activeBooklet === 2
+              ? '<b>⚡ Booklet 2 Plan:</b> Stop Grammar at 17m → Jump to M7 Flyer (Q72–73) first!'
+              : ''
+          }
         </div>
       </div>
 
       ${questionsHtml}
 
       ${
+        isFull && activeBooklet < 3
+          ? `
+        <div style="margin-top:1.5rem; padding-top:1rem; border-top:2px dashed #27272a; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.65rem;">
+          <b>Finished Booklet ${activeBooklet}?</b>
+          <button class="btn-primary" data-action="switch-booklet" data-booklet="${activeBooklet + 1}">
+            Next: Open Booklet ${activeBooklet + 1} →
+          </button>
+        </div>
+      `
+          : ''
+      }
+
+      ${
         !isCompleted
           ? `
-        <div style="margin-top:2rem; padding-top:1.25rem; border-top:2px solid #18181b; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem;">
+        <div style="margin-top:1.5rem; padding-top:1.25rem; border-top:2px solid #18181b; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem;">
           <div>
-            <b>Answered: ${answeredCount} / ${exam.totalQuestions} questions</b>
+            <b>Total Answered: ${answeredCount} / ${exam.totalQuestions} questions</b>
             <div style="font-size:0.8rem; color:var(--ink-muted);">
-              Not finished yet? Tap "Save & Pause for Later" to stop now and continue at lunch or this evening.
+              Not finished yet? Tap "Save & Pause for Later" to stop now and resume your remaining booklets later today.
             </div>
           </div>
           <div style="display:flex; gap:0.6rem; flex-wrap:wrap;">
             <button class="btn-secondary" data-action="pause-and-exit">⏸ Save & Pause for Later</button>
-            <button class="btn-primary" data-action="grade-exam">✓ Complete & Grade Day ${exam.day} Paper</button>
+            <button class="btn-primary" data-action="grade-exam">✓ Complete & Grade Paper #${exam.day}</button>
           </div>
         </div>
       `
@@ -1395,7 +1696,8 @@ function renderScoreProgressScreen() {
         )
       : null;
 
-  // Build SVG Total Score Chart (0..180 across 34 days)
+  // Build SVG Total Score Chart (0..180 dynamically across N papers: 11 for N3 Full, 34 for N4)
+  const totalPapers = Math.max(2, examsData.length);
   const W = 760;
   const H = 260;
   const padL = 44;
@@ -1405,7 +1707,7 @@ function renderScoreProgressScreen() {
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
-  const xForDay = day => padL + ((day - 1) / 33) * plotW;
+  const xForDay = day => padL + ((day - 1) / (totalPapers - 1)) * plotW;
   const yForScore = (score, maxVal = 180) => padT + plotH - (score / maxVal) * plotH;
 
   // Grid lines for Total Score (0, 60, PassMark, 120, 180)
@@ -1426,18 +1728,25 @@ function renderScoreProgressScreen() {
     })
     .join('');
 
-  // X-axis day ticks
-  const xTickDays = [1, 5, 10, 15, 20, 25, 30, 34];
+  // X-axis day ticks (every paper if <=12 papers, else milestones)
+  const xTickDays =
+    examsData.length <= 12
+      ? examsData.map(e => e.day)
+      : [1, 5, 10, 15, 20, 25, 30, examsData.length];
   const xTicksHtml = xTickDays
     .map(d => {
       const x = xForDay(d);
       const ex = examsData[d - 1];
+      if (!ex) return '';
+      const shortTick =
+        examsData.length <= 12
+          ? `#${d} (${ex.tag || ''})`
+          : `D${d} (${ex.labelJa.replace(/（.*）/, '')})`;
       return `
         <line x1="${x}" y1="${padT}" x2="${x}" y2="${padT + plotH}" stroke="#ece9df" stroke-width="1" />
-        <text x="${x}" y="${H - 12}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#52525b">D${d} (${ex.labelJa.replace(
-        /（.*）/,
-        ''
-      )})</text>
+        <text x="${x}" y="${H - 12}" text-anchor="middle" font-size="10" font-weight="700" fill="#52525b">${esc(
+        shortTick
+      )}</text>
       `;
     })
     .join('');
@@ -1510,10 +1819,11 @@ function renderScoreProgressScreen() {
           .reverse()
           .map(({ exam, state }) => {
             const sc = state.score;
-            const timeSpent = formatTime(1800 - Math.min(1800, state.remainingSeconds || 0));
+            const maxDur = exam.durationSeconds || 1800;
+            const timeSpent = formatTime(maxDur - Math.min(maxDur, state.remainingSeconds || 0));
             return `
               <tr>
-                <td><b>${appState.level} Day ${exam.day}</b> (${esc(exam.labelJa)})</td>
+                <td><b>${appState.level} #${exam.day}</b> (${esc(exam.labelJa)})</td>
                 <td><b>${sc.totalScore} / 180</b></td>
                 <td>${sc.langScore} / 60</td>
                 <td>${sc.readScore} / 60</td>
@@ -1536,10 +1846,10 @@ function renderScoreProgressScreen() {
     <div class="hero-banner">
       <div class="hero-top">
         <div>
-          <span class="hero-eyebrow">${appState.level} SCORE TRAJECTORY · NOV 2 – DEC 6</span>
-          <h1 class="hero-title">JLPT ${appState.level} Daily Score Progress（成績推移）</h1>
+          <span class="hero-eyebrow">${appState.level} SCORE TRAJECTORY · FINAL WEEK TO DEC 6</span>
+          <h1 class="hero-title">JLPT ${appState.level} Score Progress（成績推移）</h1>
           <p class="hero-desc">
-            Track your ${appState.level} scaled score out of 180 across all 34 daily papers leading up to the exam on Sunday, 6 December.
+            Track your ${appState.level} scaled score out of 180 across all ${examsData.length} papers leading up to the exam on Sunday, 6 December.
           </p>
         </div>
         <div style="display:flex; gap:0.5rem;">
@@ -1549,7 +1859,7 @@ function renderScoreProgressScreen() {
       <div class="hero-stats">
         <div class="stat-pill">
           <div class="stat-label">${appState.level} COMPLETED</div>
-          <div class="stat-val">${count} / 34</div>
+          <div class="stat-val">${count} / ${examsData.length}</div>
         </div>
         <div class="stat-pill">
           <div class="stat-label">LATEST SCORE</div>
@@ -1961,8 +2271,8 @@ function renderApp() {
             }" data-action="switch-level" data-level="N4">N4</button>
           </div>
           <div style="cursor:pointer;" data-action="switch-tab" data-tab="daily">
-            <div class="brand-title">JLPT ${appState.level} · 30-Min Daily Exam</div>
-            <div class="brand-sub">Mon 2 Nov – Sun 6 Dec 2026 · Tap any word for jpdb.io</div>
+            <div class="brand-title">JLPT ${appState.level} · ${appState.level === 'N3' ? 'Full-Length Exam (140m)' : '30-Min Daily Exam'}</div>
+            <div class="brand-sub">Target: Sun 6 Dec 2026 · Tap any word for jpdb.io</div>
           </div>
         </div>
         <nav class="nav-tabs">
@@ -2207,6 +2517,7 @@ document.addEventListener('click', event => {
     appState.showJumpDrawer = false;
     appState.activeWordPopup = null;
     const st = getDayState(dayNum);
+    appState.activeBooklet = st.lastBooklet || 1;
     startExamTimer(dayNum);
     renderApp();
 
@@ -2218,6 +2529,20 @@ document.addEventListener('click', event => {
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
+    return;
+  }
+
+  if (action === 'switch-booklet') {
+    const bId = Number(actionEl.getAttribute('data-booklet')) || 1;
+    stopAllAudio();
+    appState.activeBooklet = bId;
+    if (appState.currentExamDay) {
+      const st = getDayState(appState.currentExamDay);
+      st.lastBooklet = bId;
+      saveStore();
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    renderApp();
     return;
   }
 
@@ -2240,9 +2565,21 @@ document.addEventListener('click', event => {
   if (action === 'jump-to-q') {
     const qNum = Number(actionEl.getAttribute('data-qnum'));
     appState.showJumpDrawer = false;
+    if (appState.currentExamDay) {
+      const exam = getExamByDay(appState.currentExamDay);
+      const qObj = exam?.questions.find(q => q.qNum === qNum);
+      if (exam?.format === 'full' && qObj?.booklet) {
+        appState.activeBooklet = qObj.booklet;
+        const st = getDayState(appState.currentExamDay);
+        st.lastBooklet = qObj.booklet;
+        saveStore();
+      }
+    }
     renderApp();
-    const el = document.getElementById(`q-block-${qNum}`);
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => {
+      const el = document.getElementById(`q-block-${qNum}`);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 30);
     return;
   }
 
