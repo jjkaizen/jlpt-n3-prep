@@ -22,7 +22,7 @@ function detectInitialLevel() {
 }
 
 // Register Service Worker for offline PWA support on GrapheneOS & auto-refresh when a new build activates
-const DATA_BUILD_VER = 'v21';
+const DATA_BUILD_VER = 'v22';
 if ('serviceWorker' in navigator) {
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -91,7 +91,21 @@ const appState = {
   deckQueue: [], // array of card objects
   deckCursor: 0,
   deckFlipped: false,
-  deckSessionReviewed: 0
+  deckSessionReviewed: 0,
+  // Unlimited Exam Question Deck (🎯 Q-Deck) State
+  qDeckFilter: 'all', // 'all' | 'reading' | 'grammar' | 'vocab' | 'listening' | 'missed'
+  qDeckQueue: [],
+  qDeckCursor: 0,
+  qDeckSelected: null,
+  qDeckRevealed: false,
+  qDeckTimedOut: false,
+  qDeckRemaining: 45,
+  qDeckTotalSec: 45,
+  qDeckTimerInterval: null,
+  qDeckStarSlots: [null, null, null, null],
+  qDeckShowScript: false,
+  qDeckSessionRight: 0,
+  qDeckSessionTotal: 0
 };
 
 function getCurrentExams() {
@@ -126,6 +140,9 @@ async function ensureExamsLoaded(level) {
     appState.examsByLevel[level] = [];
   }
   appState.loadingExams = false;
+  if (appState.activeTab === 'qdeck') {
+    rebuildQDeckQueue(true);
+  }
   renderApp();
 }
 
@@ -2215,6 +2232,579 @@ function renderWordDeckScreen() {
   `;
 }
 
+// =========================================================================
+// UNLIMITED TIMED EXAM QUESTION DECK (🎯 Q-Deck)
+// =========================================================================
+function getQuestionPaceSeconds(q) {
+  if (!q) return 45;
+  const m = q.mondaiId || '';
+  if (m === 'v-m1' || m === 'v-m2') return 30;
+  if (m === 'v-m3' || m === 'v-m4' || m === 'v-m5') return 50;
+  if (m === 'g-m1') return 40;
+  if (m === 'g-m2') return 60;
+  if (m === 'g-m3') return 75;
+  if (m === 'r-m4') return 150;
+  if (m === 'r-m5' || m === 'r-m7') return 180;
+  if (m === 'r-m6') return 210;
+  if (m === 'l-問題1' || m === 'l-問題2' || m === 'l-問題3') return 90;
+  if (m === 'l-問題4' || m === 'l-問題5') return 45;
+  return 60;
+}
+
+function getFallbackStrategyTip(q) {
+  if (q.strategyTip) return q.strategyTip;
+  const m = q.mondaiId || '';
+  if (m === 'v-m1' || m === 'v-m2')
+    return '🎯 2×2 Grid Split: Solve the Left Kanji vs Right Kanji separately—knowing just 1 kanji cuts to 50/50. Watch long vs short vowels (う/い).';
+  if (m === 'v-m3' || m === 'v-m4' || m === 'v-m5')
+    return '🎯 Collocation & Paraphrase: Test the particle/verb collocation aloud mentally; in M4 prefer simpler native Japanese (和語) and distrust shared-kanji bait.';
+  if (m === 'g-m1')
+    return '🎯 Connection (接続) First: Check left/right form attachment (Noun+の, V plain, ます-stem) before translating — eliminates ~50% immediately.';
+  if (m === 'g-m2')
+    return '🎯 ★ Scramble Solver: Anchor Slot 4 (Right Boundary) & Slot 1 (Left Boundary) first, then fuse any 2-tile fixed frame.';
+  if (m === 'g-m3')
+    return '🎯 Passage Cloze: Check the sentence right before the blank for この/その, and match the narrator viewpoint (〜てきた / 〜てくれる).';
+  if (m === 'r-m7')
+    return '🎯 Flyer Protocol: Extract the person\'s 3–4 constraints first, cut 2 table rows, and ALWAYS check the ※ / ただし footnotes!';
+  if (q.section === 'reading')
+    return '🎯 Reading Pivot GPS: Read Question Stem FIRST → locate 確かに A (Trap) → しかし / でも / つまり B (Answer). Match the paraphrase, kill unmentioned truisms.';
+  if (m === 'l-問題1' || m === 'l-問題2')
+    return '🎯 Listening Pivot: 1st action chronologically proposed in M1 is wrong 85% of the time; lock onto まず / 〜てから / 実は / でも. Blind tie-break: 2 or 3 (58.8%).';
+  if (m === 'l-問題4' || m === 'l-問題5')
+    return '🎯 Listening 3-Option ONLY (NEVER 4!): In M4 check who the arrow points to; in M5 cross out any reply repeating a content word from the prompt (86% wrong!).';
+  return '🎯 Exam Strategy: Use process of elimination (消去法) first; on blind ties inside the same 問題, avoid repeating your previous answer.';
+}
+
+function getAllFlattenedQDeckCards() {
+  const examsData = getCurrentExams();
+  const cards = [];
+  for (const exam of examsData) {
+    // Capture parent passage/table/notes for each passageGroupId so multi-question passages are self-contained on every card!
+    const groupMeta = {};
+    for (const q of exam.questions) {
+      if (q.passageGroupId && (q.passageText || q.passageTable)) {
+        groupMeta[q.passageGroupId] = {
+          passageTitle: q.passageTitle || null,
+          passageStyle: q.passageStyle || 'essay',
+          passageText: q.passageText || null,
+          passageTable: q.passageTable || null,
+          passageNotes: q.passageNotes || null
+        };
+      }
+    }
+    for (const q of exam.questions) {
+      const parent = q.passageGroupId ? groupMeta[q.passageGroupId] : null;
+      cards.push({
+        ...q,
+        uid: `${appState.level}-p${exam.day}-q${q.qNum}`,
+        paperDay: exam.day,
+        paperLabel: exam.labelEn,
+        passageTitle: q.passageTitle || parent?.passageTitle || null,
+        passageStyle: q.passageStyle || parent?.passageStyle || 'essay',
+        passageText: q.passageText || parent?.passageText || null,
+        passageTable: q.passageTable || parent?.passageTable || null,
+        passageNotes: q.passageNotes || parent?.passageNotes || null
+      });
+    }
+  }
+  return cards;
+}
+
+function getQDeckCardRecord(uid) {
+  if (!appState.store.qDeck) appState.store.qDeck = {};
+  return appState.store.qDeck[uid] || null;
+}
+
+function saveQDeckCardResult(uid, isRight) {
+  if (!appState.store.qDeck) appState.store.qDeck = {};
+  const prev = appState.store.qDeck[uid] || { reps: 0 };
+  appState.store.qDeck[uid] = {
+    result: isRight ? 'right' : 'wrong',
+    reps: (prev.reps || 0) + 1
+  };
+  saveStore();
+}
+
+function stopQDeckTimer() {
+  if (appState.qDeckTimerInterval) {
+    clearInterval(appState.qDeckTimerInterval);
+    appState.qDeckTimerInterval = null;
+  }
+}
+
+function updateQDeckTimerDom() {
+  const valEl = document.getElementById('qdeck-timer-val');
+  const boxEl = document.getElementById('qdeck-timer-box');
+  const fillEl = document.getElementById('qdeck-timer-fill');
+  const rem = appState.qDeckRemaining;
+  const tot = Math.max(1, appState.qDeckTotalSec);
+  const pct = Math.max(0, Math.min(100, (rem / tot) * 100));
+
+  if (valEl) valEl.textContent = formatTime(rem);
+  if (boxEl) {
+    boxEl.classList.toggle('urgent', rem <= 10);
+    boxEl.classList.toggle('paused', !isTabActivelyFocused());
+  }
+  if (fillEl) {
+    fillEl.style.width = `${pct.toFixed(1)}%`;
+    fillEl.classList.toggle('warn', pct <= 40 && pct > 18);
+    fillEl.classList.toggle('danger', pct <= 18);
+  }
+}
+
+function revealCurrentQDeckCard(timedOut = false) {
+  stopQDeckTimer();
+  const q = appState.qDeckQueue;
+  if (!q.length) return;
+  const card = q[appState.qDeckCursor % q.length];
+  if (appState.qDeckRevealed) return;
+
+  appState.qDeckRevealed = true;
+  appState.qDeckTimedOut = timedOut;
+  const isRight = appState.qDeckSelected === card.answer;
+  appState.qDeckSessionTotal++;
+  if (isRight) appState.qDeckSessionRight++;
+  saveQDeckCardResult(card.uid, isRight);
+  renderApp();
+}
+
+function loadCurrentQDeckCard() {
+  stopQDeckTimer();
+  stopAllAudio();
+  const q = appState.qDeckQueue;
+  appState.qDeckSelected = null;
+  appState.qDeckRevealed = false;
+  appState.qDeckTimedOut = false;
+  appState.qDeckStarSlots = [null, null, null, null];
+  appState.qDeckShowScript = false;
+
+  if (!q.length) {
+    appState.qDeckTotalSec = 45;
+    appState.qDeckRemaining = 45;
+    return;
+  }
+  const card = q[appState.qDeckCursor % q.length];
+  const pace = getQuestionPaceSeconds(card);
+  appState.qDeckTotalSec = pace;
+  appState.qDeckRemaining = pace;
+
+  appState.qDeckTimerInterval = setInterval(() => {
+    if (appState.activeTab !== 'qdeck' || appState.qDeckRevealed) {
+      stopQDeckTimer();
+      return;
+    }
+    if (!isTabActivelyFocused()) {
+      updateQDeckTimerDom();
+      return;
+    }
+    if (appState.qDeckRemaining > 0) {
+      appState.qDeckRemaining--;
+      updateQDeckTimerDom();
+      if (appState.qDeckRemaining <= 0) {
+        revealCurrentQDeckCard(true);
+      }
+    }
+  }, 1000);
+}
+
+function rebuildQDeckQueue(shuffle = true) {
+  const all = getAllFlattenedQDeckCards();
+  let filtered = all.filter(c => {
+    if (appState.qDeckFilter === 'reading') return c.section === 'reading';
+    if (appState.qDeckFilter === 'grammar') return c.section === 'grammar';
+    if (appState.qDeckFilter === 'vocab') return c.section === 'vocab';
+    if (appState.qDeckFilter === 'listening') return c.section === 'listening';
+    if (appState.qDeckFilter === 'missed') {
+      const rec = getQDeckCardRecord(c.uid);
+      return rec && rec.result === 'wrong';
+    }
+    return true;
+  });
+
+  if (shuffle) {
+    filtered = [...filtered];
+    for (let i = filtered.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [filtered[i], filtered[j]] = [filtered[j], filtered[i]];
+    }
+  }
+
+  appState.qDeckQueue = filtered;
+  appState.qDeckCursor = 0;
+  if (appState.activeTab === 'qdeck') {
+    loadCurrentQDeckCard();
+  }
+}
+
+function renderQuestionDeckScreen() {
+  const examsData = getCurrentExams();
+  if (appState.loadingExams || !examsData.length) {
+    return `<div class="hero-banner"><b>Loading JLPT ${appState.level} Timed Question Deck...</b></div>`;
+  }
+
+  const allCards = getAllFlattenedQDeckCards();
+  let missedCount = 0;
+  let readCount = 0;
+  let gramCount = 0;
+  let vocCount = 0;
+  let lisCount = 0;
+  for (const c of allCards) {
+    if (c.section === 'reading') readCount++;
+    else if (c.section === 'grammar') gramCount++;
+    else if (c.section === 'vocab') vocCount++;
+    else if (c.section === 'listening') lisCount++;
+    const rec = getQDeckCardRecord(c.uid);
+    if (rec && rec.result === 'wrong') missedCount++;
+  }
+
+  const queue = appState.qDeckQueue;
+  const curCard = queue.length > 0 ? queue[appState.qDeckCursor % queue.length] : null;
+  const sessionAccPct =
+    appState.qDeckSessionTotal > 0
+      ? Math.round((appState.qDeckSessionRight / appState.qDeckSessionTotal) * 100)
+      : null;
+
+  const filterBarHtml = `
+    <div class="deck-filter-bar">
+      <button type="button" class="deck-filter-pill ${
+        appState.qDeckFilter === 'all' ? 'active' : ''
+      }" data-action="set-qdeck-filter" data-filter="all">
+        🎲 Mix All (${allCards.length})
+      </button>
+      <button type="button" class="deck-filter-pill ${
+        appState.qDeckFilter === 'reading' ? 'active' : ''
+      }" data-action="set-qdeck-filter" data-filter="reading">
+        📖 Reading (${readCount})
+      </button>
+      <button type="button" class="deck-filter-pill ${
+        appState.qDeckFilter === 'grammar' ? 'active' : ''
+      }" data-action="set-qdeck-filter" data-filter="grammar">
+        📝 Grammar (${gramCount})
+      </button>
+      <button type="button" class="deck-filter-pill ${
+        appState.qDeckFilter === 'vocab' ? 'active' : ''
+      }" data-action="set-qdeck-filter" data-filter="vocab">
+        漢字 Vocab (${vocCount})
+      </button>
+      <button type="button" class="deck-filter-pill ${
+        appState.qDeckFilter === 'listening' ? 'active' : ''
+      }" data-action="set-qdeck-filter" data-filter="listening">
+        🎧 Listening (${lisCount})
+      </button>
+      <button type="button" class="deck-filter-pill ${
+        appState.qDeckFilter === 'missed' ? 'active' : ''
+      }" data-action="set-qdeck-filter" data-filter="missed">
+        🔴 Missed (${missedCount})
+      </button>
+      <button type="button" class="deck-filter-pill" data-action="shuffle-qdeck">
+        🔀 Shuffle
+      </button>
+    </div>
+  `;
+
+  if (!curCard) {
+    return `
+      <div class="qdeck-wrap">
+        ${filterBarHtml}
+        <div class="hero-banner" style="text-align:center; padding:1.75rem 1.2rem;">
+          <h2 style="margin:0 0 0.5rem;">🎉 No missed questions in this filter yet!</h2>
+          <p style="font-size:0.88rem; color:var(--ink-muted); margin:0 0 1rem;">
+            Pick <b>Mix All</b> or any section filter above to start timed question-by-question practice.
+          </p>
+          <button class="btn-primary" data-action="set-qdeck-filter" data-filter="all">Start Mix All (${allCards.length} Qs)</button>
+        </div>
+      </div>
+    `;
+  }
+
+  const isRev = appState.qDeckRevealed;
+  const picked = appState.qDeckSelected;
+  const pctLeft = Math.max(0, Math.min(100, (appState.qDeckRemaining / Math.max(1, appState.qDeckTotalSec)) * 100));
+  const fillStateCls = pctLeft <= 18 ? 'danger' : pctLeft <= 40 ? 'warn' : '';
+
+  // Optional Passage / Table Frame
+  let passageHtml = '';
+  if (curCard.passageText || curCard.passageTable) {
+    const titleBar = curCard.passageTitle
+      ? `<div class="passage-title-bar">${renderClickableJapanese(curCard.passageTitle)}</div>`
+      : '';
+    const paragraphs = (curCard.passageText || '')
+      .split(/\n\n+/)
+      .filter(Boolean)
+      .map(p => `<p class="passage-paragraph">${renderClickableJapanese(p)}</p>`)
+      .join('');
+    let tableHtml = '';
+    if (curCard.passageTable) {
+      const ths = curCard.passageTable.headers.map(h => `<th>${renderClickableJapanese(h)}</th>`).join('');
+      const trs = curCard.passageTable.rows
+        .map(row => `<tr>${row.map(cell => `<td>${renderClickableJapanese(cell)}</td>`).join('')}</tr>`)
+        .join('');
+      tableHtml = `<div class="info-table-wrap"><table class="info-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
+    }
+    const notesHtml = curCard.passageNotes
+      ? `<div class="passage-notes">${renderClickableJapanese(curCard.passageNotes)}</div>`
+      : '';
+    passageHtml = `
+      <div class="reading-passage-box style-${curCard.passageStyle || 'essay'}" style="margin-top:0.4rem;">
+        ${titleBar}
+        ${paragraphs}
+        ${tableHtml}
+        ${notesHtml}
+      </div>
+    `;
+  }
+
+  // Optional Listening MP3 Box
+  let listeningHtml = '';
+  if (curCard.section === 'listening') {
+    const isPlaying = appState.playingQuestion === curCard.uid;
+    const showScript = isRev || appState.qDeckShowScript;
+    const audioSrc = curCard.audioFile || `./audio/d${curCard.paperDay}-q${curCard.qNum}.mp3`;
+    const dialogueRows = (curCard.dialogue || [])
+      .map(
+        line => `
+        <div class="dialogue-line">
+          <span class="speaker-tag">${line.speaker === 'M' ? '男 (Male)' : '女 (Female)'}</span>
+          ${renderClickableJapanese(line.text)}
+        </div>
+      `
+      )
+      .join('');
+    listeningHtml = `
+      <div class="listening-box" style="margin-top:0.35rem;">
+        <div style="font-size:0.84rem; color:var(--ink-muted); margin-bottom:0.45rem;">
+          🎧 <b>状況：</b>${renderClickableJapanese(curCard.listeningIntro)}
+        </div>
+        <div class="listening-controls">
+          <button class="btn-audio ${isPlaying ? 'playing' : ''}" data-action="qdeck-play-audio">
+            ${isPlaying ? '⏹ 音声を停止 (Stop)' : '▶ 音声を再生 (Play MP3)'}
+          </button>
+          <audio controls preload="none" src="${esc(audioSrc)}" style="height:32px; max-width:230px;"></audio>
+          <button class="btn-secondary" data-action="qdeck-toggle-script">
+            ${showScript ? '隠す (Hide Text)' : '📖 スクリプト (Script)'}
+          </button>
+        </div>
+        ${showScript ? `<div class="dialogue-transcript">${dialogueRows}</div>` : ''}
+      </div>
+    `;
+  }
+
+  // Optional ★ Sentence Scramble Slot Builder
+  let starHtml = '';
+  if (curCard.type === 'star') {
+    const slots = appState.qDeckStarSlots || [null, null, null, null];
+    const slotBoxes = [0, 1, 2, 3]
+      .map(sIdx => {
+        const isStar = sIdx + 1 === curCard.starPosition;
+        const optIdx = slots[sIdx];
+        const label =
+          optIdx !== null && optIdx !== undefined
+            ? `${optIdx + 1}. ${curCard.options[optIdx]}`
+            : isStar
+            ? '★'
+            : `Slot ${sIdx + 1}`;
+        return `<span class="star-slot ${isStar ? 'is-star' : ''}" data-action="qdeck-clear-star" data-slot="${sIdx}">${esc(
+          label
+        )}</span>`;
+      })
+      .join('');
+    const fragBtns = curCard.options
+      .map(
+        (opt, idx) =>
+          `<button class="btn-secondary" style="padding:0.2rem 0.5rem; font-size:0.78rem;" data-action="qdeck-add-star" data-optidx="${idx}">+${
+            idx + 1
+          }: ${esc(opt)}</button>`
+      )
+      .join(' ');
+    starHtml = `
+      <div class="star-builder-box">
+        <div style="font-size:0.74rem; font-weight:700; color:var(--ink-muted); margin-bottom:0.28rem;">
+          ★ Scramble Helper (Lock Right/Left boundary first; Slot ${curCard.starPosition} is ★):
+        </div>
+        <div class="star-slots-row">
+          <span>${renderClickableJapanese(curCard.prefix)}</span>
+          ${slotBoxes}
+          <span>${renderClickableJapanese(curCard.suffix)}</span>
+        </div>
+        <div style="display:flex; gap:0.35rem; flex-wrap:wrap; align-items:center;">
+          ${fragBtns}
+          <button class="btn-secondary" style="padding:0.2rem 0.5rem; font-size:0.72rem;" data-action="qdeck-reset-star">Clear</button>
+        </div>
+      </div>
+    `;
+  }
+
+  // Options List
+  const compactGrid = curCard.options.every(o => o.length <= 16) ? 'compact-grid' : '';
+  const optionsHtml = curCard.options
+    .map((optText, idx) => {
+      const isSelected = picked === idx;
+      let rowClass = isSelected ? 'selected' : '';
+      if (isRev) {
+        if (idx === curCard.answer) rowClass = 'graded-correct';
+        else if (isSelected && idx !== curCard.answer) rowClass = 'graded-wrong';
+      }
+      const optContent = curCard.mondaiId === 'v-m1' ? esc(optText) : renderClickableJapanese(optText);
+      return `
+        <div class="option-row ${rowClass}">
+          <button type="button" class="option-bubble" data-action="qdeck-select-option" data-optidx="${idx}">
+            ${idx + 1}
+          </button>
+          <div class="option-text">${optContent}</div>
+          ${
+            !isRev
+              ? `<button type="button" class="option-select-Action" data-action="qdeck-select-option" data-optidx="${idx}">
+                  ${isSelected ? '✓ Picked' : 'Pick'}
+                </button>`
+              : idx === curCard.answer
+              ? `<span class="badge badge-pass">✓ 正解</span>`
+              : isSelected
+              ? `<span class="badge badge-fail">✗ 選択</span>`
+              : ''
+          }
+        </div>
+      `;
+    })
+    .join('');
+
+  // Revealed Answer + Strategy Tip + 4-Choice Elimination
+  let revealHtml = '';
+  if (isRev) {
+    const isRight = picked === curCard.answer;
+    const reasons = curCard.optionReasons || [];
+    const elimRows = curCard.options
+      .map((optText, idx) => {
+        const isAns = idx === curCard.answer;
+        const isUserWrong = picked === idx && !isAns;
+        const itemCls = isAns ? 'elim-correct' : isUserWrong ? 'elim-user-wrong' : '';
+        const tag = isUserWrong
+          ? ` <span class="badge badge-fail" style="margin-left:0.3rem;">✗ Your Pick</span>`
+          : isAns && picked === idx
+          ? ` <span class="badge badge-pass" style="margin-left:0.3rem;">✓ Your Pick</span>`
+          : '';
+        return `
+          <div class="elimination-item ${itemCls}">
+            <div><b>Choice ${idx + 1}: 「${esc(optText.replace(/<\/?u>/g, ''))}」</b>${tag}</div>
+            <div style="margin-top:0.15rem; color:#27272a;">${esc(
+              reasons[idx] || (isAns ? '✓ Correct answer.' : '✗ Distractor.')
+            )}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const verdictHeader = appState.qDeckTimedOut
+      ? isRight
+        ? `⏱ Time's Up — ✓ Your pick (${picked + 1}) was CORRECT!`
+        : `⏱ Time's Up! Correct Answer: Choice ${curCard.answer + 1}`
+      : isRight
+      ? `✓ Correct! (正解：選択肢 ${curCard.answer + 1})`
+      : picked !== null && picked !== undefined
+      ? `✗ Incorrect (You picked ${picked + 1} · Correct Answer: Choice ${curCard.answer + 1})`
+      : `👁 Answer Revealed — Correct Answer: Choice ${curCard.answer + 1}`;
+
+    revealHtml = `
+      <div class="explanation-box ${isRight ? 'is-correct' : 'is-wrong'}" style="margin-top:0.85rem;">
+        <div style="font-size:0.94rem; margin-bottom:0.35rem;"><b>${verdictHeader}</b></div>
+        <div>${esc(curCard.explanation)}</div>
+        <div class="strategy-tip-banner">${esc(getFallbackStrategyTip(curCard))}</div>
+        <div class="elimination-list">
+          <div class="elimination-title">🔍 Process of Elimination (消去法 — Why 1–${curCard.options.length} Are Right or Wrong):</div>
+          ${elimRows}
+        </div>
+        <details class="cheatsheet-details">
+          <summary>⚡ Sunday Exam Tie-Breaker Rules (Tap to View)</summary>
+          <ul style="margin:0.4rem 0 0; padding-left:1.15rem; font-size:0.79rem;">
+            <li><b>NEVER override a Japanese hunch!</b> Use meta-rules ONLY on blind guesses or dead 50/50s.</li>
+            <li><b>Same-問題 Anti-Repeat:</b> Adjacent answers repeat only <b>13.3%</b> of the time inside the same 問題 (never 4-in-a-row).</li>
+            <li><b>Written Default:</b> <b>3</b> (or <b>2</b> if previous was 3). <b>Listening M1–M3 (4-opt):</b> prefer <b>2 or 3</b> (58.8%). <b>Listening M4–M5 (3-opt):</b> <b>NEVER mark 4</b>; default to <b>2</b>.</li>
+          </ul>
+        </details>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="qdeck-wrap">
+      ${filterBarHtml}
+
+      <div class="qdeck-topbar">
+        <div class="qdeck-top-meta">
+          <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
+            <span class="badge badge-not-started">#${(appState.qDeckCursor % queue.length) + 1} / ${queue.length}</span>
+            <span style="font-size:0.78rem; font-weight:800; color:var(--ink);">
+              ${appState.level} Paper #${curCard.paperDay} · Q${curCard.qNum} (${esc(curCard.mondaiId.toUpperCase())})
+            </span>
+            ${
+              sessionAccPct !== null
+                ? `<span class="badge ${sessionAccPct >= 63 ? 'badge-pass' : 'badge-progress'}">Session: ${
+                    appState.qDeckSessionRight
+                  }/${appState.qDeckSessionTotal} (${sessionAccPct}%)</span>`
+                : ''
+            }
+          </div>
+          <div id="qdeck-timer-box" class="timer-box ${appState.qDeckRemaining <= 10 ? 'urgent' : ''}" title="Target exam pace for this question (auto-pauses if you open jpdb.io)">
+            <span>⏱</span>
+            <span id="qdeck-timer-val">${formatTime(appState.qDeckRemaining)}</span>
+            <span style="font-size:0.72rem; opacity:0.75; font-weight:600;">/ ${formatTime(appState.qDeckTotalSec)}</span>
+          </div>
+        </div>
+        <div class="qdeck-timer-track">
+          <div id="qdeck-timer-fill" class="qdeck-timer-fill ${fillStateCls}" style="width:${pctLeft.toFixed(
+            1
+          )}%;"></div>
+        </div>
+      </div>
+
+      <div class="qdeck-card">
+        <div class="mondai-header" style="margin:0 0 0.7rem; font-size:0.84rem; padding:0.45rem 0.65rem;">
+          ${renderClickableJapanese(curCard.mondaiTitle)}
+        </div>
+
+        ${passageHtml}
+        ${listeningHtml}
+
+        <div class="question-prompt-row" style="margin-top:0.5rem;">
+          <span class="q-number-box">Q</span>
+          <div class="q-prompt-text">${renderClickableJapanese(curCard.prompt)}</div>
+        </div>
+
+        ${starHtml}
+
+        <div class="options-list ${compactGrid}">
+          ${optionsHtml}
+        </div>
+
+        ${revealHtml}
+      </div>
+
+      ${
+        !isRev
+          ? `
+        <div class="qdeck-dock">
+          <button type="button" class="btn-qdeck-big btn-qdeck-secondary" data-action="qdeck-next">
+            Skip ➡
+          </button>
+          <button type="button" class="btn-qdeck-big btn-qdeck-finish" data-action="qdeck-finish">
+            ${picked !== null && picked !== undefined ? `✓ Finish & Check (Choice ${picked + 1})` : '👁 Finish & Reveal Answer'}
+          </button>
+        </div>
+      `
+          : `
+        <div class="qdeck-dock revealed-mode">
+          <button type="button" class="btn-qdeck-big btn-qdeck-secondary" data-action="qdeck-prev">
+            ⬅ Back
+          </button>
+          <button type="button" class="btn-qdeck-big btn-qdeck-next" data-action="qdeck-next">
+            Next Question ➡
+          </button>
+        </div>
+      `
+      }
+    </div>
+  `;
+}
+
 // Render Backup / Restore Modal
 function renderBackupModal() {
   if (!appState.showBackupModal) return '';
@@ -2250,6 +2840,8 @@ function renderApp() {
   let mainContent = '';
   if (appState.activeTab === 'exam' && appState.currentExamDay) {
     mainContent = renderExamPaperScreen();
+  } else if (appState.activeTab === 'qdeck') {
+    mainContent = renderQuestionDeckScreen();
   } else if (appState.activeTab === 'deck') {
     mainContent = renderWordDeckScreen();
   } else if (appState.activeTab === 'progress') {
@@ -2270,21 +2862,26 @@ function renderApp() {
               appState.level === 'N4' ? 'active' : ''
             }" data-action="switch-level" data-level="N4">N4</button>
           </div>
-          <div style="cursor:pointer;" data-action="switch-tab" data-tab="daily">
-            <div class="brand-title">JLPT ${appState.level} · ${appState.level === 'N3' ? 'Full-Length Exam (140m)' : '30-Min Daily Exam'}</div>
+          <div style="cursor:pointer;" data-action="switch-tab" data-tab="qdeck">
+            <div class="brand-title">JLPT ${appState.level} · ${appState.level === 'N3' ? 'Exam & Q-Deck' : '30-Min Daily Exam'}</div>
             <div class="brand-sub">Target: Sun 6 Dec 2026 · Tap any word for jpdb.io</div>
           </div>
         </div>
         <nav class="nav-tabs">
           <button class="nav-tab ${
+            appState.activeTab === 'qdeck' ? 'active' : ''
+          }" data-action="switch-tab" data-tab="qdeck">
+            🎯 Q-Deck
+          </button>
+          <button class="nav-tab ${
             appState.activeTab === 'daily' || appState.activeTab === 'exam' ? 'active' : ''
           }" data-action="switch-tab" data-tab="daily">
-            📅 ${appState.level} Papers
+            📅 Papers
           </button>
           <button class="nav-tab ${
             appState.activeTab === 'deck' ? 'active' : ''
           }" data-action="switch-tab" data-tab="deck">
-            🃏 Word Deck
+            🃏 Words
           </button>
           <button class="nav-tab ${
             appState.activeTab === 'progress' ? 'active' : ''
@@ -2322,6 +2919,7 @@ document.addEventListener('click', event => {
     const newLevel = (actionEl.getAttribute('data-level') || 'N3').toUpperCase();
     if (newLevel === appState.level) return;
     stopExamTimer();
+    stopQDeckTimer();
     stopAllAudio();
     appState.level = newLevel;
     try {
@@ -2333,9 +2931,14 @@ document.addEventListener('click', event => {
     appState.store = loadStateForLevel(newLevel);
     appState.currentExamDay = null;
     appState.deckQueue = [];
+    appState.qDeckQueue = [];
     if (appState.activeTab === 'exam') appState.activeTab = 'daily';
     ensureExamsLoaded(newLevel);
     if (appState.activeTab === 'deck') ensureDeckLoaded(newLevel);
+    if (appState.activeTab === 'qdeck' && appState.examsByLevel[newLevel]) {
+      rebuildQDeckQueue(true);
+      renderApp();
+    }
     return;
   }
 
@@ -2352,14 +2955,148 @@ document.addEventListener('click', event => {
   if (action === 'switch-tab') {
     const tab = actionEl.getAttribute('data-tab');
     stopExamTimer();
+    stopQDeckTimer();
     stopAllAudio();
     appState.activeWordPopup = null;
     appState.activeTab = tab;
     if (tab === 'deck') {
       ensureDeckLoaded(appState.level);
+    } else if (tab === 'qdeck') {
+      if (!appState.qDeckQueue.length) {
+        rebuildQDeckQueue(true);
+      } else if (!appState.qDeckRevealed) {
+        loadCurrentQDeckCard();
+      }
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
     renderApp();
+    return;
+  }
+
+  // --- Q-DECK ACTIONS ---
+  if (action === 'set-qdeck-filter') {
+    appState.qDeckFilter = actionEl.getAttribute('data-filter') || 'all';
+    rebuildQDeckQueue(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    renderApp();
+    return;
+  }
+
+  if (action === 'shuffle-qdeck') {
+    rebuildQDeckQueue(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    renderApp();
+    return;
+  }
+
+  if (action === 'qdeck-select-option') {
+    if (appState.qDeckRevealed) return;
+    const optIdx = Number(actionEl.getAttribute('data-optidx'));
+    appState.qDeckSelected = appState.qDeckSelected === optIdx ? null : optIdx;
+    renderApp();
+    return;
+  }
+
+  if (action === 'qdeck-finish') {
+    revealCurrentQDeckCard(false);
+    return;
+  }
+
+  if (action === 'qdeck-next') {
+    const q = appState.qDeckQueue;
+    if (!q.length) return;
+    appState.qDeckCursor = (appState.qDeckCursor + 1) % q.length;
+    loadCurrentQDeckCard();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    renderApp();
+    return;
+  }
+
+  if (action === 'qdeck-prev') {
+    const q = appState.qDeckQueue;
+    if (!q.length) return;
+    appState.qDeckCursor = (appState.qDeckCursor - 1 + q.length) % q.length;
+    loadCurrentQDeckCard();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    renderApp();
+    return;
+  }
+
+  if (action === 'qdeck-add-star') {
+    if (appState.qDeckRevealed) return;
+    const optIdx = Number(actionEl.getAttribute('data-optidx'));
+    const slots = [...(appState.qDeckStarSlots || [null, null, null, null])];
+    const emptyIdx = slots.findIndex(x => x === null || x === undefined);
+    if (emptyIdx !== -1 && !slots.includes(optIdx)) {
+      slots[emptyIdx] = optIdx;
+      appState.qDeckStarSlots = slots;
+      const curCard = appState.qDeckQueue[appState.qDeckCursor % Math.max(1, appState.qDeckQueue.length)];
+      if (curCard && slots[curCard.starPosition - 1] !== null) {
+        appState.qDeckSelected = slots[curCard.starPosition - 1];
+      }
+      renderApp();
+    }
+    return;
+  }
+
+  if (action === 'qdeck-clear-star') {
+    if (appState.qDeckRevealed) return;
+    const slotIdx = Number(actionEl.getAttribute('data-slot'));
+    if (appState.qDeckStarSlots) appState.qDeckStarSlots[slotIdx] = null;
+    renderApp();
+    return;
+  }
+
+  if (action === 'qdeck-reset-star') {
+    if (appState.qDeckRevealed) return;
+    appState.qDeckStarSlots = [null, null, null, null];
+    renderApp();
+    return;
+  }
+
+  if (action === 'qdeck-toggle-script') {
+    appState.qDeckShowScript = !appState.qDeckShowScript;
+    renderApp();
+    return;
+  }
+
+  if (action === 'qdeck-play-audio') {
+    const q = appState.qDeckQueue;
+    const curCard = q.length ? q[appState.qDeckCursor % q.length] : null;
+    if (!curCard) return;
+    if (appState.playingQuestion === curCard.uid) {
+      stopAllAudio();
+      renderApp();
+      return;
+    }
+    stopAllAudio();
+    appState.playingQuestion = curCard.uid;
+    renderApp();
+    playExamChime().then(() => {
+      if (appState.playingQuestion !== curCard.uid) return;
+      const audioSrc = curCard.audioFile || `./audio/d${curCard.paperDay}-q${curCard.qNum}.mp3`;
+      const audio = new Audio(audioSrc);
+      currentAudioEl = audio;
+      audio.onended = () => {
+        if (appState.playingQuestion === curCard.uid) {
+          appState.playingQuestion = null;
+          currentAudioEl = null;
+          renderApp();
+        }
+      };
+      audio.onerror = () => {
+        appState.playingQuestion = null;
+        currentAudioEl = null;
+        appState.qDeckShowScript = true;
+        renderApp();
+      };
+      audio.play().catch(() => {
+        appState.playingQuestion = null;
+        currentAudioEl = null;
+        appState.qDeckShowScript = true;
+        renderApp();
+      });
+    });
     return;
   }
 
