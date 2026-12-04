@@ -22,7 +22,7 @@ function detectInitialLevel() {
 }
 
 // Register Service Worker for offline PWA support on GrapheneOS & auto-refresh when a new build activates
-const DATA_BUILD_VER = 'v23';
+const DATA_BUILD_VER = 'v24';
 if ('serviceWorker' in navigator) {
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -2409,10 +2409,39 @@ function loadCurrentQDeckCard() {
   }, 1000);
 }
 
+const READING_TYPE_META = {
+  A: { label: 'TYPE A · Poster / Flyer', short: 'TYPE A · Poster/Flyer', cls: 'type-a' },
+  B: { label: 'TYPE B · Email / Notice', short: 'TYPE B · Email/Notice', cls: 'type-b' },
+  C: { label: 'TYPE C · Underlined Line', short: 'TYPE C · Underlined', cls: 'type-c' },
+  D: { label: 'TYPE D · No Underline', short: 'TYPE D · No Underline', cls: 'type-d' }
+};
+
+function classifyReadingType(c) {
+  if (!c || c.section !== 'reading') return null;
+  const style = c.passageStyle || 'essay';
+  const hasTable = !!c.passageTable;
+  const pText = c.passageText || '';
+  const prompt = c.prompt || '';
+  const isEmailNotice =
+    style === 'email' ||
+    style === 'notice' ||
+    style === 'memo' ||
+    /各位|お知らせ|締め切り|拝啓|お疲れ様/.test(pText.slice(0, 60));
+
+  if (c.mondaiId === 'r-m7' || hasTable) return 'A';
+  if (isEmailNotice && !/＿＿線|下線/.test(prompt)) return 'B';
+  if (/＿＿線|下線|<u>/.test(prompt)) return 'C';
+  return 'D';
+}
+
 function rebuildQDeckQueue(shuffle = true) {
   const all = getAllFlattenedQDeckCards();
   let filtered = all.filter(c => {
     if (appState.qDeckFilter === 'reading') return c.section === 'reading';
+    if (appState.qDeckFilter === 'reading-a') return classifyReadingType(c) === 'A';
+    if (appState.qDeckFilter === 'reading-b') return classifyReadingType(c) === 'B';
+    if (appState.qDeckFilter === 'reading-c') return classifyReadingType(c) === 'C';
+    if (appState.qDeckFilter === 'reading-d') return classifyReadingType(c) === 'D';
     if (appState.qDeckFilter === 'grammar') return c.section === 'grammar';
     if (appState.qDeckFilter === 'vocab') return c.section === 'vocab';
     if (appState.qDeckFilter === 'listening') return c.section === 'listening';
@@ -2447,17 +2476,23 @@ function renderQuestionDeckScreen() {
   const allCards = getAllFlattenedQDeckCards();
   let missedCount = 0;
   let readCount = 0;
+  const rTypeCounts = { A: 0, B: 0, C: 0, D: 0 };
   let gramCount = 0;
   let vocCount = 0;
   let lisCount = 0;
   for (const c of allCards) {
-    if (c.section === 'reading') readCount++;
-    else if (c.section === 'grammar') gramCount++;
+    if (c.section === 'reading') {
+      readCount++;
+      const rt = classifyReadingType(c);
+      if (rt) rTypeCounts[rt]++;
+    } else if (c.section === 'grammar') gramCount++;
     else if (c.section === 'vocab') vocCount++;
     else if (c.section === 'listening') lisCount++;
     const rec = getQDeckCardRecord(c.uid);
     if (rec && rec.result === 'wrong') missedCount++;
   }
+
+  const isReadingFilterActive = appState.qDeckFilter === 'reading' || appState.qDeckFilter.startsWith('reading-');
 
   const queue = appState.qDeckQueue;
   const curCard = queue.length > 0 ? queue[appState.qDeckCursor % queue.length] : null;
@@ -2465,6 +2500,38 @@ function renderQuestionDeckScreen() {
     appState.qDeckSessionTotal > 0
       ? Math.round((appState.qDeckSessionRight / appState.qDeckSessionTotal) * 100)
       : null;
+
+  const readingSubBarHtml = isReadingFilterActive
+    ? `
+      <div class="reading-subfilter-bar">
+        <button type="button" class="rtype-pill ${
+          appState.qDeckFilter === 'reading' ? 'active' : ''
+        }" data-action="set-qdeck-filter" data-filter="reading">
+          All Reading (${readCount})
+        </button>
+        <button type="button" class="rtype-pill type-a ${
+          appState.qDeckFilter === 'reading-a' ? 'active' : ''
+        }" data-action="set-qdeck-filter" data-filter="reading-a">
+          TYPE A · Poster/Flyer (${rTypeCounts.A})
+        </button>
+        <button type="button" class="rtype-pill type-b ${
+          appState.qDeckFilter === 'reading-b' ? 'active' : ''
+        }" data-action="set-qdeck-filter" data-filter="reading-b">
+          TYPE B · Email/Notice (${rTypeCounts.B})
+        </button>
+        <button type="button" class="rtype-pill type-c ${
+          appState.qDeckFilter === 'reading-c' ? 'active' : ''
+        }" data-action="set-qdeck-filter" data-filter="reading-c">
+          TYPE C · Underlined (${rTypeCounts.C})
+        </button>
+        <button type="button" class="rtype-pill type-d ${
+          appState.qDeckFilter === 'reading-d' ? 'active' : ''
+        }" data-action="set-qdeck-filter" data-filter="reading-d">
+          TYPE D · No Underline (${rTypeCounts.D})
+        </button>
+      </div>
+    `
+    : '';
 
   const filterBarHtml = `
     <div class="deck-filter-bar">
@@ -2474,7 +2541,7 @@ function renderQuestionDeckScreen() {
         🎲 Mix All (${allCards.length})
       </button>
       <button type="button" class="deck-filter-pill ${
-        appState.qDeckFilter === 'reading' ? 'active' : ''
+        isReadingFilterActive ? 'active' : ''
       }" data-action="set-qdeck-filter" data-filter="reading">
         📖 Reading (${readCount})
       </button>
@@ -2502,6 +2569,7 @@ function renderQuestionDeckScreen() {
         🔀 Shuffle
       </button>
     </div>
+    ${readingSubBarHtml}
   `;
 
   if (!curCard) {
@@ -2632,13 +2700,18 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
     const combinedText = `${curCard.passageText || ''}\n${curCard.passageNotes || ''}`;
     const needsFallback = showPivot && !passageHasExplicitPivots(combinedText);
 
+    const rTypeKey = curCard.section === 'reading' ? classifyReadingType(curCard) : null;
+    const rTypeMeta = rTypeKey ? READING_TYPE_META[rTypeKey] : null;
     const pivotToolbarHtml =
       curCard.section === 'reading'
         ? `
       <div class="pivot-toolbar">
-        <button type="button" class="btn-pivot-hint ${showPivot ? 'active' : ''}" data-action="qdeck-toggle-pivot">
-          🔍 ${showPivot ? 'Hide Pivot Hint' : 'Pivot Hint'}
-        </button>
+        <div style="display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap;">
+          ${rTypeMeta ? `<span class="rtype-card-badge ${rTypeMeta.cls}">${rTypeMeta.label}</span>` : ''}
+          <button type="button" class="btn-pivot-hint ${showPivot ? 'active' : ''}" data-action="qdeck-toggle-pivot">
+            🔍 ${showPivot ? 'Hide Pivot Hint' : 'Pivot Hint'}
+          </button>
+        </div>
         ${
           showPivot
             ? `<span class="pivot-legend">

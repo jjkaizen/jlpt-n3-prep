@@ -2004,3 +2004,64 @@ body {
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
+
+/* Reading Cheat-Sheet Type Sub-Filter Bar & Badges */
+.reading-subfilter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0.42rem 0.55rem;
+  background: #f8fafc;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 9px;
+}
+
+.rtype-pill {
+  padding: 0.28rem 0.62rem;
+  border-radius: 999px;
+  border: 1.5px solid #94a3b8;
+  background: #ffffff;
+  color: #334155;
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.1s ease, background-color 0.12s ease;
+}
+
+.rtype-pill:active {
+  transform: translateY(1px);
+}
+
+.rtype-pill.active {
+  background: #1e293b;
+  color: #ffffff;
+  border-color: #1e293b;
+}
+
+.rtype-pill.type-a { border-color: #16a34a; color: #15803d; background: #f0fdf4; }
+.rtype-pill.type-a.active { background: #15803d; color: #ffffff; border-color: #14532d; }
+
+.rtype-pill.type-b { border-color: #2563eb; color: #1d4ed8; background: #eff6ff; }
+.rtype-pill.type-b.active { background: #1d4ed8; color: #ffffff; border-color: #1e3a8a; }
+
+.rtype-pill.type-c { border-color: #7c3aed; color: #6d28d9; background: #f5f3ff; }
+.rtype-pill.type-c.active { background: #6d28d9; color: #ffffff; border-color: #4c1d95; }
+
+.rtype-pill.type-d { border-color: #d97706; color: #b45309; background: #fffbeb; }
+.rtype-pill.type-d.active { background: #b45309; color: #ffffff; border-color: #78350f; }
+
+.rtype-card-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.22rem 0.55rem;
+  border-radius: 6px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  border: 1.5px solid;
+}
+
+.rtype-card-badge.type-a { background: #f0fdf4; color: #15803d; border-color: #16a34a; }
+.rtype-card-badge.type-b { background: #eff6ff; color: #1d4ed8; border-color: #2563eb; }
+.rtype-card-badge.type-c { background: #f5f3ff; color: #6d28d9; border-color: #7c3aed; }
+.rtype-card-badge.type-d { background: #fffbeb; color: #b45309; border-color: #d97706; }
