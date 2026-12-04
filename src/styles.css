@@ -1070,6 +1070,27 @@ body {
   opacity: 0.55;
 }
 
+.strategy-tip-title {
+  font-weight: 900;
+  font-size: 0.84rem;
+  margin-bottom: 0.25rem;
+}
+
+.strategy-step-list {
+  margin: 0.15rem 0 0;
+  padding-left: 1.25rem;
+  font-size: 0.81rem;
+  line-height: 1.48;
+}
+
+.strategy-step-list li {
+  margin-bottom: 0.2rem;
+}
+
+.strategy-step-list li:last-child {
+  margin-bottom: 0;
+}
+
 /* Explanation & Process of Elimination Box (Shown after Grading) */
 .explanation-box {
   margin-top: 0.75rem;

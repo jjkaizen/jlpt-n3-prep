@@ -22,7 +22,7 @@ function detectInitialLevel() {
 }
 
 // Register Service Worker for offline PWA support on GrapheneOS & auto-refresh when a new build activates
-const DATA_BUILD_VER = 'v25';
+const DATA_BUILD_VER = 'v26';
 if ('serviceWorker' in navigator) {
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -1350,13 +1350,9 @@ function renderExamPaperScreen() {
             }</b>
           </div>
           <div>${esc(q.explanation)}</div>
-          ${
-            q.strategyTip
-              ? `<div class="strategy-tip-banner">${esc(q.strategyTip)}</div>`
-              : ''
-          }
+          ${renderStepByStepProcessHtml(q)}
           <div class="elimination-list">
-            <div class="elimination-title">🔍 Process of Elimination (消去法 — Why 1–${q.options.length} Are Right or Wrong):</div>
+            <div class="elimination-title">🔍 Why Choices 1–${q.options.length} Are Right or Wrong:</div>
             ${eliminationRows}
           </div>
         </div>
@@ -2265,28 +2261,146 @@ function getQuestionPaceSeconds(q) {
   return 60;
 }
 
-function getFallbackStrategyTip(q) {
-  if (q.strategyTip) return q.strategyTip;
-  const m = q.mondaiId || '';
-  if (m === 'v-m1' || m === 'v-m2')
-    return '🎯 2×2 Grid Split: Solve the Left Kanji vs Right Kanji separately—knowing just 1 kanji cuts to 50/50. Watch long vs short vowels (う/い).';
-  if (m === 'v-m3' || m === 'v-m4' || m === 'v-m5')
-    return '🎯 Collocation & Paraphrase: Test the particle/verb collocation aloud mentally; in M4 prefer simpler native Japanese (和語) and distrust shared-kanji bait.';
-  if (m === 'g-m1')
-    return '🎯 Connection (接続) First: Check left/right form attachment (Noun+の, V plain, ます-stem) before translating — eliminates ~50% immediately.';
-  if (m === 'g-m2')
-    return '🎯 ★ Scramble Solver: Anchor Slot 4 (Right Boundary) & Slot 1 (Left Boundary) first, then fuse any 2-tile fixed frame.';
-  if (m === 'g-m3')
-    return '🎯 Passage Cloze: Check the sentence right before the blank for この/その, and match the narrator viewpoint (〜てきた / 〜てくれる).';
-  if (m === 'r-m7')
-    return '🎯 Flyer Protocol: Extract the person\'s 3–4 constraints first, cut 2 table rows, and ALWAYS check the ※ / ただし footnotes!';
-  if (q.section === 'reading')
-    return '🎯 Reading Pivot GPS: Read Question Stem FIRST → locate 確かに A (Trap) → しかし / でも / つまり B (Answer). Match the paraphrase, kill unmentioned truisms.';
-  if (m === 'l-問題1' || m === 'l-問題2')
-    return '🎯 Listening Pivot: 1st action chronologically proposed in M1 is wrong 85% of the time; lock onto まず / 〜てから / 実は / でも. Blind tie-break: 2 or 3 (58.8%).';
-  if (m === 'l-問題4' || m === 'l-問題5')
-    return '🎯 Listening 3-Option ONLY (NEVER 4!): In M4 check who the arrow points to; in M5 cross out any reply repeating a content word from the prompt (86% wrong!).';
-  return '🎯 Exam Strategy: Use process of elimination (消去法) first; on blind ties inside the same 問題, avoid repeating your previous answer.';
+function renderStepByStepProcessHtml(q) {
+  const m = q?.mondaiId || '';
+  let title = '🎯 Step-by-Step Process';
+  let steps = [];
+
+  if (q?.section === 'reading') {
+    const rType = classifyReadingType(q);
+    if (rType === 'A') {
+      title = '🟢 TYPE A · Poster / Flyer Process';
+      steps = [
+        '<b>Read the question first</b> and underline the person’s 3–4 facts (age, day, resident?, first time?).',
+        '<b>IF choices are plans/courses:</b> cross out table rows that break those facts. <b>IF choices are prices/times:</b> lock onto the 1 matching row for the base price.',
+        '<b>ALWAYS read the tiny ※ / ただし notes all the way to the end</b> — especially anything inside parentheses <b>（…）</b> where exceptions hide!'
+      ];
+    } else if (rType === 'B') {
+      title = '🔵 TYPE B · Email / Office Notice Process';
+      steps = [
+        '<b>Read the 1-line question first</b> (usually “What must you do?” or “When is the new deadline?”).',
+        '<b>Skip the polite greeting</b> and ignore <b>通常</b> (“normally”) — that’s the old rule / trap.',
+        '<b>Jump straight to</b> <b>しかし / ただし / つきましては / なお / 必ず / 締め切り / 〜てください</b> — the real rule is right there.'
+      ];
+    } else if (rType === 'C') {
+      title = '🟣 TYPE C · Underlined Line (＿＿線) Process';
+      steps = [
+        '<b>Jump straight to the underlined line</b> — don’t read the whole essay first!',
+        '<b>IF</b> the underline is <b>これ / それ / その〜</b> → read 1–2 sentences <b>right before</b> it. <b>IF</b> “Why?” (<b>なぜか</b>) → read 2 sentences <b>before &amp; after</b> (spot <b>から / ので / ため</b>).',
+        'Match the choice saying that <b>same idea in different words</b>, and cross out real-life advice the writer never mentioned.'
+      ];
+    } else {
+      title = '🟠 TYPE D · No Underline / Main Idea Process';
+      steps = [
+        '<b>Read the VERY LAST PARAGRAPH first</b> (especially the last 1–2 lines: <b>〜と思う / 〜大切だ / 〜ではないだろうか</b>).',
+        '<b>Scan for turning words</b> (<b>しかし / でも / ところが / つまり</b>) — ignore <b>確かに / もちろん</b> setup lines (usually traps!).',
+        'Match the choice that <b>rephrases</b> the post-pivot line, cross out unmentioned real-life advice, and be suspicious of the longest outlier.'
+      ];
+    }
+  } else if (m === 'v-m1') {
+    title = '🎯 Vocab Section 1 · Reading Kanji Process';
+    steps = [
+      '<b>Solve 2-kanji words 1 kanji at a time:</b> pick the 1st kanji using an everyday word you know → cross out 2 wrong choices.',
+      '<b>Then pick the 2nd kanji</b> to lock the winner (knowing even 1 kanji turns it into a 1-in-2 choice!).',
+      '<b>Cross out standalone verb readings</b> (like <b>つく</b> from 着く or <b>でる</b> from 出る) stuck inside a 2-kanji word.'
+    ];
+  } else if (m === 'v-m2') {
+    title = '🎯 Vocab Section 2 · Choosing Kanji Process';
+    steps = [
+      '<b>For 2-kanji words, check the 1st kanji by meaning</b> → cross out 2 wrong choices immediately.',
+      '<b>Check the 2nd kanji by meaning</b> → lock the final answer.',
+      '<b>If all 4 kanji look similar:</b> check the <b>left side</b> for a meaning hint (<b>車</b> = transport, <b>言</b> = speech, <b>氵</b> = water).'
+    ];
+  } else if (m === 'v-m3') {
+    title = '🎯 Vocab Section 3 · Fill-in-the-Blank Process';
+    steps = [
+      'Don’t translate each word alone — plug each choice into the phrase and <b>say it quietly in your head</b>.',
+      'Check what sounds natural with the particle and verb right beside the blank.',
+      'Use clue words in the first half of the sentence (cause, mood, or contrast).'
+    ];
+  } else if (m === 'v-m4') {
+    title = '🎯 Vocab Section 4 · Closest Meaning Process';
+    steps = [
+      'Read the underlined word in context and think of a <b>simpler everyday Japanese phrase</b> with the same meaning.',
+      '<b>Watch shared kanji carefully:</b> don’t auto-pick or auto-cross-out — always check real meaning (trap: 当然→自然; right: 変更→変える).',
+      'Plug your pick back into the original sentence to make sure it still means the same thing.'
+    ];
+  } else if (m === 'v-m5') {
+    title = '🎯 Vocab Section 5 · Correct Usage Process';
+    steps = [
+      '<b>NEVER pick a sentence just because it translates okay into English!</b>',
+      'Ask: <i>“Would a Japanese speaker normally use a different, similar cousin word here?”</i>',
+      'Cross out the 3 cousin-word traps and pick the 1 sentence where the word sounds 100% natural.'
+    ];
+  } else if (m === 'g-m1') {
+    title = '🎯 Grammar Section 1 · Fill-in-the-Blank Process';
+    steps = [
+      '<b>Look strictly at the words right before &amp; after the blank FIRST</b> — grammar form rules cut 2 choices immediately half the time.',
+      'Spot matching pairs: <b>もし〜たら</b>, <b>いくら〜ても</b>, <b>決して〜ない</b>, <b>せっかく〜のに</b>, <b>まるで〜ようだ</b>.',
+      'Read the full sentence to choose between the remaining 2 options by meaning.'
+    ];
+  } else if (m === 'g-m2') {
+    title = '🎯 Grammar Section 2 · Star ★ Put in Order Process';
+    steps = [
+      '<b>Never try all 24 orders!</b> Lock <b>Slot 4 (last blank)</b> first using the words right after it.',
+      'Lock <b>Slot 1 (first blank)</b> next using the words right before it.',
+      'Snap the middle 2 pieces together and bubble whichever piece sits on <b>★</b>.'
+    ];
+  } else if (m === 'g-m3') {
+    title = '🎯 Grammar Section 3 · Short Text Blanks Process';
+    steps = [
+      'Read <b>1 sentence before and 1 sentence after</b> the blank — don’t re-read the whole essay.',
+      'Check if it tests <b>この/その</b> (last sentence), a linking word (<b>しかし</b> vs <b>つまり</b>), or the writer’s viewpoint (<b>〜てきた</b> vs hearsay <b>そうです</b>).'
+    ];
+  } else if (m === 'l-問題1') {
+    title = '🎯 Listening Section 1 · What To Do First Process';
+    steps = [
+      '<b>Expect the 1st suggested action to be WRONG (85%)</b> — it’s usually already done or moved to later.',
+      'Lock onto time-order words: <b>まず</b>, <b>先に</b>, <b>AてからB</b> (answer = A), <b>Bの前にA</b> (answer = A).',
+      'Don’t blindly pick the last thing spoken — they often discuss later tasks at the end.'
+    ];
+  } else if (m === 'l-問題2') {
+    title = '🎯 Listening Section 2 · Main Reason Process';
+    steps = [
+      'Skim the 4 printed choices during the pause to see how they differ.',
+      'Ignore early bait words that match a choice word-for-word.',
+      'Wait for the reversal (<b>いえ / 実は / でも / 一番は</b>) and match the <b>rephrased</b> reason.'
+    ];
+  } else if (m === 'l-問題3') {
+    title = '🎯 Listening Section 3 · Main Idea (Blank Page) Process';
+    steps = [
+      'Don’t try to write down middle details.',
+      'Jot 2–3 quick words for the <b>Opening Topic</b> (1st sentence) and the <b>Closing Conclusion</b> (<b>つまり / 〜と思います</b>).'
+    ];
+  } else if (m === 'l-問題4') {
+    title = '🎯 Listening Section 4 · Picture (ONLY 3 Choices!)';
+    steps = [
+      'Find the <b>arrow (→)</b> in the picture (that person is speaking).',
+      'Ask: <b>Who physically does the action?</b> Speaker → <b>〜ましょうか / 〜てもいいですか</b>. Listener → <b>〜てくれませんか / 〜てもらえますか</b>.',
+      '<b>ONLY 3 choices (1, 2, 3) — NO choice 4!</b>'
+    ];
+  } else if (m === 'l-問題5') {
+    title = '🎯 Listening Section 5 · Quick Reply (ONLY 3 Choices!)';
+    steps = [
+      '<b>ONLY 3 choices (1, 2, 3) — NO choice 4!</b> Audio jumps right to the next question after choice 3.',
+      '<b>Kill repeated-word traps (86% wrong!):</b> cross out any reply that awkwardly repeats a key word from the prompt.',
+      'Trust your spoken ear — polite trailing refusals (<b>〜んですが… / 〜けど…</b>) and natural replies win.'
+    ];
+  } else {
+    steps = [
+      'Use the <b>✕</b> button to cross out wrong choices first.',
+      'If completely stuck inside the same section, avoid repeating your previous answer.'
+    ];
+  }
+
+  return `
+    <div class="strategy-tip-banner">
+      <div class="strategy-tip-title">${title}</div>
+      <ol class="strategy-step-list">
+        ${steps.map(s => `<li>${s}</li>`).join('')}
+      </ol>
+    </div>
+  `;
 }
 
 function getAllFlattenedQDeckCards() {
@@ -2935,18 +3049,18 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
       <div class="explanation-box ${isRight ? 'is-correct' : 'is-wrong'}" style="margin-top:0.85rem;">
         <div style="font-size:0.94rem; margin-bottom:0.35rem;"><b>${verdictHeader}</b></div>
         <div>${esc(curCard.explanation)}</div>
-        <div class="strategy-tip-banner">${esc(getFallbackStrategyTip(curCard))}</div>
+        ${renderStepByStepProcessHtml(curCard)}
         <div class="elimination-list">
-          <div class="elimination-title">🔍 Process of Elimination (消去法 — Why 1–${curCard.options.length} Are Right or Wrong):</div>
+          <div class="elimination-title">🔍 Why Choices 1–${curCard.options.length} Are Right or Wrong:</div>
           ${elimRows}
         </div>
         <details class="cheatsheet-details">
-          <summary>⚡ Sunday Exam Tie-Breaker Rules (Tap to View)</summary>
-          <ul style="margin:0.4rem 0 0; padding-left:1.15rem; font-size:0.79rem;">
-            <li><b>NEVER override a Japanese hunch!</b> Use meta-rules ONLY on blind guesses or dead 50/50s.</li>
-            <li><b>Same-問題 Anti-Repeat:</b> Adjacent answers repeat only <b>13.3%</b> of the time inside the same 問題 (never 4-in-a-row).</li>
-            <li><b>Written Default:</b> <b>3</b> (or <b>2</b> if previous was 3). <b>Listening M1–M3 (4-opt):</b> prefer <b>2 or 3</b> (58.8%). <b>Listening M4–M5 (3-opt):</b> <b>NEVER mark 4</b>; default to <b>2</b>.</li>
-          </ul>
+          <summary>⚡ Simple Rules ONLY When You Truly Have to Guess (Tap to View)</summary>
+          <ol style="margin:0.4rem 0 0; padding-left:1.25rem; font-size:0.79rem; line-height:1.45;">
+            <li><b>Always trust your Japanese instinct first!</b> Never override a real hunch with guessing numbers.</li>
+            <li><b>Don’t repeat inside the same section:</b> The same answer number rarely appears twice in a row (only ~13%). If torn between two choices, pick the one different from your previous answer.</li>
+            <li><b>Quick Defaults:</b> Written (Vocab/Grammar/Reading) → <b>3</b> (or <b>2</b> if previous was 3). Listening Sections 1–3 (4 choices) → <b>2 or 3</b>. Listening Sections 4–5 (<b>ONLY 3 choices, NO 4!</b>) → <b>2</b> (or <b>1</b> if previous was 2).</li>
+          </ol>
         </details>
       </div>
     `;
