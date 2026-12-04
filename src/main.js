@@ -22,7 +22,7 @@ function detectInitialLevel() {
 }
 
 // Register Service Worker for offline PWA support on GrapheneOS & auto-refresh when a new build activates
-const DATA_BUILD_VER = 'v22';
+const DATA_BUILD_VER = 'v23';
 if ('serviceWorker' in navigator) {
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -104,6 +104,7 @@ const appState = {
   qDeckTimerInterval: null,
   qDeckStarSlots: [null, null, null, null],
   qDeckShowScript: false,
+  qDeckShowPivot: false,
   qDeckSessionRight: 0,
   qDeckSessionTotal: 0
 };
@@ -2377,6 +2378,7 @@ function loadCurrentQDeckCard() {
   appState.qDeckTimedOut = false;
   appState.qDeckStarSlots = [null, null, null, null];
   appState.qDeckShowScript = false;
+  appState.qDeckShowPivot = false;
 
   if (!q.length) {
     appState.qDeckTotalSec = 45;
@@ -2522,16 +2524,143 @@ function renderQuestionDeckScreen() {
   const pctLeft = Math.max(0, Math.min(100, (appState.qDeckRemaining / Math.max(1, appState.qDeckTotalSec)) * 100));
   const fillStateCls = pctLeft <= 18 ? 'danger' : pctLeft <= 40 ? 'warn' : '';
 
-  // Optional Passage / Table Frame
+// Reading Pivot Hint Highlighter (preserves <u> tags and clickable jpdb.io words)
+const PIVOT_TRAP_RE = /(確かに|たしかに|もちろん|通常)/g;
+const PIVOT_TURN_RE =
+  /(しかし|ところが|けれども|けれど|ただし|ただ、|でも、|一方で|一方、|むしろ|実は|それでも|それなのに|にもかかわらず|つきましては|なお、|※)/g;
+const PIVOT_ANS_RE =
+  /(つまり|結局|要するに|そのため|だから|大切なのは|大切だ|重要だ|ではないだろうか|と思います|と思う|必要があります|必要だ|必ず|一切できません|禁止|不可|のみ|無料|割引|前倒し|締め切り|ご注意|てください|お願いします)/g;
+const PIVOT_ALL_TOKENS_RE =
+  /(確かに|たしかに|もちろん|通常|しかし|ところが|けれども|けれど|ただし|ただ、|でも、|一方で|一方、|むしろ|実は|それでも|それなのに|にもかかわらず|つきましては|なお、|※|つまり|結局|要するに|そのため|だから|大切なのは|大切だ|重要だ|ではないだろうか|と思います|と思う|必要があります|必要だ|必ず|一切できません|禁止|不可|のみ|無料|割引|前倒し|締め切り|ご注意|てください|お願いします)/g;
+
+function highlightPivotTokensInSegment(seg) {
+  if (!seg) return '';
+  // Protect <u>...</u> segments so tags are never split
+  const uParts = String(seg).split(/(<u>[\s\S]*?<\/u>)/g);
+  return uParts
+    .map(part => {
+      if (part.startsWith('<u>') && part.endsWith('</u>')) {
+        return renderClickableJapanese(part);
+      }
+      return part
+        .split(PIVOT_ALL_TOKENS_RE)
+        .filter(Boolean)
+        .map(tok => {
+          if (/^(確かに|たしかに|もちろん|通常)$/.test(tok)) {
+            return `<mark class="pivot-trap">${renderClickableJapanese(tok)}</mark>`;
+          }
+          if (
+            /^(しかし|ところが|けれども|けれど|ただし|ただ、|でも、|一方で|一方、|むしろ|実は|それでも|それなのに|にもかかわらず|つきましては|なお、|※)$/.test(
+              tok
+            )
+          ) {
+            return `<mark class="pivot-turn">${renderClickableJapanese(tok)}</mark>`;
+          }
+          if (
+            /^(つまり|結局|要するに|そのため|だから|大切なのは|大切だ|重要だ|ではないだろうか|と思います|と思う|必要があります|必要だ|必ず|一切できません|禁止|不可|のみ|無料|割引|前倒し|締め切り|ご注意|てください|お願いします)$/.test(
+              tok
+            )
+          ) {
+            return `<mark class="pivot-ans-word">${renderClickableJapanese(tok)}</mark>`;
+          }
+          return renderClickableJapanese(tok);
+        })
+        .join('');
+    })
+    .join('');
+}
+
+function passageHasExplicitPivots(text) {
+  if (!text) return false;
+  PIVOT_TURN_RE.lastIndex = 0;
+  PIVOT_ANS_RE.lastIndex = 0;
+  return PIVOT_TURN_RE.test(text) || PIVOT_ANS_RE.test(text);
+}
+
+function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence = false) {
+  if (!text) return '';
+  if (!showPivots) return renderClickableJapanese(text);
+
+  // Split into sentence-like chunks preserving punctuation and newlines
+  const sentences = String(text).match(/[^。！？\n]+[。！？]?|\n+/g) || [String(text)];
+  const lastNonEmptyIdx = (() => {
+    for (let i = sentences.length - 1; i >= 0; i--) {
+      if (sentences[i].trim()) return i;
+    }
+    return -1;
+  })();
+
+  return sentences
+    .map((sent, idx) => {
+      if (!sent.trim()) return sent.replace(/\n/g, '<br/>');
+
+      PIVOT_TURN_RE.lastIndex = 0;
+      const turnMatch = PIVOT_TURN_RE.exec(sent);
+      if (turnMatch) {
+        const before = sent.slice(0, turnMatch.index);
+        const turnWord = turnMatch[0];
+        const after = sent.slice(turnMatch.index + turnWord.length);
+        // Only split cleanly if we wouldn't bisect an open <u>...</u> tag
+        const openBefore = (before.match(/<u>/g) || []).length;
+        const closeBefore = (before.match(/<\/u>/g) || []).length;
+        if (openBefore === closeBefore) {
+          return `${highlightPivotTokensInSegment(before)}<mark class="pivot-turn">${renderClickableJapanese(
+            turnWord
+          )}</mark><span class="pivot-answer-zone">${highlightPivotTokensInSegment(after)}</span>`;
+        }
+        return `<span class="pivot-answer-zone">${highlightPivotTokensInSegment(sent)}</span>`;
+      }
+
+      PIVOT_ANS_RE.lastIndex = 0;
+      if (PIVOT_ANS_RE.test(sent)) {
+        return `<span class="pivot-answer-zone">${highlightPivotTokensInSegment(sent)}</span>`;
+      }
+
+      if (fallbackHighlightLastSentence && idx === lastNonEmptyIdx) {
+        return `<span class="pivot-answer-zone">${highlightPivotTokensInSegment(sent)}</span>`;
+      }
+
+      return highlightPivotTokensInSegment(sent);
+    })
+    .join('');
+}
+
+// Optional Passage / Table Frame
   let passageHtml = '';
   if (curCard.passageText || curCard.passageTable) {
+    const showPivot = curCard.section === 'reading' && appState.qDeckShowPivot;
+    const combinedText = `${curCard.passageText || ''}\n${curCard.passageNotes || ''}`;
+    const needsFallback = showPivot && !passageHasExplicitPivots(combinedText);
+
+    const pivotToolbarHtml =
+      curCard.section === 'reading'
+        ? `
+      <div class="pivot-toolbar">
+        <button type="button" class="btn-pivot-hint ${showPivot ? 'active' : ''}" data-action="qdeck-toggle-pivot">
+          🔍 ${showPivot ? 'Hide Pivot Hint' : 'Pivot Hint'}
+        </button>
+        ${
+          showPivot
+            ? `<span class="pivot-legend">
+                <span class="pl-chip pl-trap">Setup</span>
+                <span class="pl-chip pl-turn">Pivot / ※</span>
+                <span class="pl-chip pl-ans">Answer Zone</span>
+              </span>`
+            : ''
+        }
+      </div>
+    `
+        : '';
+
     const titleBar = curCard.passageTitle
       ? `<div class="passage-title-bar">${renderClickableJapanese(curCard.passageTitle)}</div>`
       : '';
-    const paragraphs = (curCard.passageText || '')
-      .split(/\n\n+/)
-      .filter(Boolean)
-      .map(p => `<p class="passage-paragraph">${renderClickableJapanese(p)}</p>`)
+    const paraList = (curCard.passageText || '').split(/\n\n+/).filter(Boolean);
+    const paragraphs = paraList
+      .map((p, idx) => {
+        const isLastPara = idx === paraList.length - 1 && !curCard.passageNotes;
+        return `<p class="passage-paragraph">${renderPassageWithPivots(p, showPivot, needsFallback && isLastPara)}</p>`;
+      })
       .join('');
     let tableHtml = '';
     if (curCard.passageTable) {
@@ -2542,10 +2671,11 @@ function renderQuestionDeckScreen() {
       tableHtml = `<div class="info-table-wrap"><table class="info-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
     }
     const notesHtml = curCard.passageNotes
-      ? `<div class="passage-notes">${renderClickableJapanese(curCard.passageNotes)}</div>`
+      ? `<div class="passage-notes">${renderPassageWithPivots(curCard.passageNotes, showPivot, needsFallback)}</div>`
       : '';
     passageHtml = `
-      <div class="reading-passage-box style-${curCard.passageStyle || 'essay'}" style="margin-top:0.4rem;">
+      ${pivotToolbarHtml}
+      <div class="reading-passage-box style-${curCard.passageStyle || 'essay'}" style="margin-top:0.35rem;">
         ${titleBar}
         ${paragraphs}
         ${tableHtml}
@@ -3056,6 +3186,12 @@ document.addEventListener('click', event => {
 
   if (action === 'qdeck-toggle-script') {
     appState.qDeckShowScript = !appState.qDeckShowScript;
+    renderApp();
+    return;
+  }
+
+  if (action === 'qdeck-toggle-pivot') {
+    appState.qDeckShowPivot = !appState.qDeckShowPivot;
     renderApp();
     return;
   }
