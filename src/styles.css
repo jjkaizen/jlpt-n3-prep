@@ -1091,6 +1091,97 @@ body {
   margin-bottom: 0;
 }
 
+/* Detailed Type A Poster/Flyer Step-by-Step Walkthrough */
+.flyer-walkthrough-box {
+  margin: 0.65rem 0;
+  padding: 0.72rem 0.8rem;
+  background: #f0fdf4;
+  border: 2px solid #15803d;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.52rem;
+}
+
+.flyer-wt-header {
+  font-weight: 900;
+  font-size: 0.88rem;
+  color: #14532d;
+}
+
+.flyer-pattern-alert {
+  background: #fef3c7;
+  border: 1.5px solid #d97706;
+  border-left: 4px solid #b45309;
+  color: #78350f;
+  padding: 0.42rem 0.6rem;
+  border-radius: 6px;
+  font-size: 0.79rem;
+  font-weight: 800;
+  line-height: 1.4;
+}
+
+.flyer-pattern-normal {
+  background: #dcfce7;
+  border: 1px solid #86efac;
+  color: #166534;
+  padding: 0.34rem 0.55rem;
+  border-radius: 6px;
+  font-size: 0.77rem;
+  font-weight: 700;
+}
+
+.flyer-wt-step {
+  background: #ffffff;
+  border: 1px solid #bbf7d0;
+  border-radius: 8px;
+  padding: 0.5rem 0.62rem;
+}
+
+.flyer-wt-step-head {
+  font-weight: 900;
+  font-size: 0.82rem;
+  color: #18181b;
+  margin-bottom: 0.14rem;
+}
+
+.flyer-wt-general {
+  font-size: 0.75rem;
+  color: #52525b;
+  font-style: italic;
+  margin-bottom: 0.35rem;
+}
+
+.flyer-wt-specific {
+  background: #f8fafc;
+  border-left: 3.5px solid #16a34a;
+  padding: 0.38rem 0.55rem;
+  border-radius: 4px;
+  font-size: 0.81rem;
+  color: #0f172a;
+  line-height: 1.48;
+}
+
+.flyer-wt-spec-tag {
+  font-weight: 800;
+  font-size: 0.74rem;
+  color: #15803d;
+  margin-bottom: 0.16rem;
+}
+
+.flyer-wt-facts {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
+.flyer-wt-facts li {
+  margin-bottom: 0.15rem;
+}
+
+.flyer-wt-facts li:last-child {
+  margin-bottom: 0;
+}
+
 /* Explanation & Process of Elimination Box (Shown after Grading) */
 .explanation-box {
   margin-top: 0.75rem;

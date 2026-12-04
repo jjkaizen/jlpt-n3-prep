@@ -22,7 +22,7 @@ function detectInitialLevel() {
 }
 
 // Register Service Worker for offline PWA support on GrapheneOS & auto-refresh when a new build activates
-const DATA_BUILD_VER = 'v27';
+const DATA_BUILD_VER = 'v28';
 if ('serviceWorker' in navigator) {
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -2263,6 +2263,57 @@ function getQuestionPaceSeconds(q) {
 
 function renderStepByStepProcessHtml(q) {
   const m = q?.mondaiId || '';
+
+  // Detailed question-specific 4-step walkthrough for Type A Poster/Flyer questions (r-m7)
+  if (q?.flyerWalkthrough) {
+    const fw = q.flyerWalkthrough;
+    const factsList = (fw.step1 || []).map(item => `<li>${esc(item)}</li>`).join('');
+    const bannerHtml = fw.patternBanner
+      ? `<div class="flyer-pattern-alert">${esc(fw.patternBanner)}</div>`
+      : `<div class="flyer-pattern-normal">✓ Follows the normal Poster/Flyer pattern: Facts → Eliminate table rows → Apply bottom ※ notes → Final answer.</div>`;
+
+    return `
+      <div class="flyer-walkthrough-box">
+        <div class="flyer-wt-header">🟢 TYPE A · Poster / Flyer — How to Solve THIS Question Step-by-Step</div>
+        ${bannerHtml}
+
+        <div class="flyer-wt-step">
+          <div class="flyer-wt-step-head">Step 1 — Read the Question First &amp; Pull Out the Facts</div>
+          <div class="flyer-wt-general">General rule: Don’t read the flyer top-to-bottom. Pull out who, when, which plan, and what the question asks.</div>
+          <div class="flyer-wt-specific">
+            <div class="flyer-wt-spec-tag">👉 For this question:</div>
+            <ul class="flyer-wt-facts">${factsList}</ul>
+          </div>
+        </div>
+
+        <div class="flyer-wt-step">
+          <div class="flyer-wt-step-head">Step 2 — Use the Table (Eliminate Rows OR Lock Base Price)</div>
+          <div class="flyer-wt-general">General rule: Cross out rows that break the person’s facts—or if the plan is named, lock straight onto that row’s base price.</div>
+          <div class="flyer-wt-specific">
+            <div class="flyer-wt-spec-tag">👉 For this question:</div>
+            <div>${esc(fw.step2)}</div>
+          </div>
+        </div>
+
+        <div class="flyer-wt-step">
+          <div class="flyer-wt-step-head">Step 3 — Read the Bottom ※ / ただし / （…） Notes All the Way to the End</div>
+          <div class="flyer-wt-general">General rule: Always check every ※ note—especially discounts, extra fees, and exceptions hidden inside parentheses （…）!</div>
+          <div class="flyer-wt-specific">
+            <div class="flyer-wt-spec-tag">👉 For this question:</div>
+            <div>${esc(fw.step3)}</div>
+          </div>
+        </div>
+
+        <div class="flyer-wt-step flyer-wt-final">
+          <div class="flyer-wt-step-head">Step 4 — Final Math / Remaining Choices → Winner</div>
+          <div class="flyer-wt-specific" style="border-left-color:#15803d; background:#dcfce7;">
+            <div><b>${esc(fw.step4)}</b></div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   let title = '🎯 Step-by-Step Process';
   let steps = [];
 
