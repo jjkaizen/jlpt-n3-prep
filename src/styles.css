@@ -1012,6 +1012,64 @@ body {
   border-color: #18181b;
 }
 
+.option-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  flex-shrink: 0;
+}
+
+.option-elim-btn {
+  width: 28px;
+  height: 26px;
+  border-radius: 5px;
+  border: 1.5px solid #d4d4d8;
+  background: #ffffff;
+  color: #71717a;
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.option-elim-btn:hover {
+  border-color: #ef4444;
+  color: #b91c1c;
+  background: #fef2f2;
+}
+
+.option-elim-btn.active {
+  border-color: #b91c1c;
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.option-row.eliminated {
+  background: #f4f4f5;
+  border-color: #e4e4e7;
+}
+
+.option-row.eliminated .option-bubble {
+  opacity: 0.38;
+  border-style: dashed;
+}
+
+.option-row.eliminated .option-text {
+  opacity: 0.45;
+  text-decoration: line-through;
+  text-decoration-thickness: 2px;
+  text-decoration-color: #b91c1c;
+}
+
+.option-row.eliminated .option-select-Action {
+  opacity: 0.55;
+}
+
 /* Explanation & Process of Elimination Box (Shown after Grading) */
 .explanation-box {
   margin-top: 0.75rem;

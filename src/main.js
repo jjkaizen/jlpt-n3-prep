@@ -22,7 +22,7 @@ function detectInitialLevel() {
 }
 
 // Register Service Worker for offline PWA support on GrapheneOS & auto-refresh when a new build activates
-const DATA_BUILD_VER = 'v24';
+const DATA_BUILD_VER = 'v25';
 if ('serviceWorker' in navigator) {
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -105,6 +105,7 @@ const appState = {
   qDeckStarSlots: [null, null, null, null],
   qDeckShowScript: false,
   qDeckShowPivot: false,
+  qDeckEliminated: {},
   qDeckSessionRight: 0,
   qDeckSessionTotal: 0
 };
@@ -1254,7 +1255,8 @@ function renderExamPaperScreen() {
     const optionsHtml = q.options
       .map((optText, idx) => {
         const isSelected = picked === idx;
-        let rowClass = isSelected ? 'selected' : '';
+        const isElim = !isCompleted && !!st.eliminated?.[q.qNum]?.[idx];
+        let rowClass = isSelected ? 'selected' : isElim ? 'eliminated' : '';
         if (isCompleted) {
           if (idx === q.answer) rowClass = 'graded-correct';
           else if (isSelected && idx !== q.answer) rowClass = 'graded-wrong';
@@ -1283,9 +1285,20 @@ function renderExamPaperScreen() {
             </div>
             ${
               !isCompleted
-                ? `<button type="button" class="option-select-Action" data-action="select-option" data-qnum="${q.qNum}" data-optidx="${idx}">
-                    ${isSelected ? '✓ Chosen' : 'Select'}
-                  </button>`
+                ? `<div class="option-actions">
+                    <button
+                      type="button"
+                      class="option-elim-btn ${isElim ? 'active' : ''}"
+                      data-action="toggle-elim-option"
+                      data-qnum="${q.qNum}"
+                      data-optidx="${idx}"
+                      title="${isElim ? 'Restore choice' : 'Cross out / eliminate choice'}"
+                      aria-label="${isElim ? 'Restore choice' : 'Eliminate choice'} ${idx + 1}"
+                    >${isElim ? '↺' : '✕'}</button>
+                    <button type="button" class="option-select-Action" data-action="select-option" data-qnum="${q.qNum}" data-optidx="${idx}">
+                      ${isSelected ? '✓ Chosen' : 'Select'}
+                    </button>
+                  </div>`
                 : idx === q.answer
                 ? `<span class="badge badge-pass">✓ 正解</span>`
                 : isSelected
@@ -2379,6 +2392,7 @@ function loadCurrentQDeckCard() {
   appState.qDeckStarSlots = [null, null, null, null];
   appState.qDeckShowScript = false;
   appState.qDeckShowPivot = false;
+  appState.qDeckEliminated = {};
 
   if (!q.length) {
     appState.qDeckTotalSec = 45;
@@ -2842,7 +2856,8 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
   const optionsHtml = curCard.options
     .map((optText, idx) => {
       const isSelected = picked === idx;
-      let rowClass = isSelected ? 'selected' : '';
+      const isElim = !isRev && !!appState.qDeckEliminated?.[idx];
+      let rowClass = isSelected ? 'selected' : isElim ? 'eliminated' : '';
       if (isRev) {
         if (idx === curCard.answer) rowClass = 'graded-correct';
         else if (isSelected && idx !== curCard.answer) rowClass = 'graded-wrong';
@@ -2856,9 +2871,19 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
           <div class="option-text">${optContent}</div>
           ${
             !isRev
-              ? `<button type="button" class="option-select-Action" data-action="qdeck-select-option" data-optidx="${idx}">
-                  ${isSelected ? '✓ Picked' : 'Pick'}
-                </button>`
+              ? `<div class="option-actions">
+                  <button
+                    type="button"
+                    class="option-elim-btn ${isElim ? 'active' : ''}"
+                    data-action="qdeck-toggle-elim"
+                    data-optidx="${idx}"
+                    title="${isElim ? 'Restore choice' : 'Cross out / eliminate choice'}"
+                    aria-label="${isElim ? 'Restore choice' : 'Eliminate choice'} ${idx + 1}"
+                  >${isElim ? '↺' : '✕'}</button>
+                  <button type="button" class="option-select-Action" data-action="qdeck-select-option" data-optidx="${idx}">
+                    ${isSelected ? '✓ Picked' : 'Pick'}
+                  </button>
+                </div>`
               : idx === curCard.answer
               ? `<span class="badge badge-pass">✓ 正解</span>`
               : isSelected
@@ -3195,7 +3220,30 @@ document.addEventListener('click', event => {
   if (action === 'qdeck-select-option') {
     if (appState.qDeckRevealed) return;
     const optIdx = Number(actionEl.getAttribute('data-optidx'));
-    appState.qDeckSelected = appState.qDeckSelected === optIdx ? null : optIdx;
+    if (appState.qDeckSelected === optIdx) {
+      appState.qDeckSelected = null;
+    } else {
+      appState.qDeckSelected = optIdx;
+      if (appState.qDeckEliminated?.[optIdx]) {
+        delete appState.qDeckEliminated[optIdx];
+      }
+    }
+    renderApp();
+    return;
+  }
+
+  if (action === 'qdeck-toggle-elim') {
+    if (appState.qDeckRevealed) return;
+    const optIdx = Number(actionEl.getAttribute('data-optidx'));
+    if (!appState.qDeckEliminated) appState.qDeckEliminated = {};
+    if (appState.qDeckEliminated[optIdx]) {
+      delete appState.qDeckEliminated[optIdx];
+    } else {
+      appState.qDeckEliminated[optIdx] = true;
+      if (appState.qDeckSelected === optIdx) {
+        appState.qDeckSelected = null;
+      }
+    }
     renderApp();
     return;
   }
@@ -3540,10 +3588,36 @@ document.addEventListener('click', event => {
       delete st.answers[qNum];
     } else {
       st.answers[qNum] = optIdx;
+      if (st.eliminated?.[qNum]?.[optIdx]) {
+        delete st.eliminated[qNum][optIdx];
+      }
     }
     st.lastQuestion = qNum;
     st.status = 'in_progress';
     appState.activeWordPopup = null;
+    saveStore();
+    renderApp();
+    return;
+  }
+
+  if (action === 'toggle-elim-option') {
+    const qNum = Number(actionEl.getAttribute('data-qnum'));
+    const optIdx = Number(actionEl.getAttribute('data-optidx'));
+    if (!appState.currentExamDay) return;
+    const st = getDayState(appState.currentExamDay);
+    if (st.status === 'completed') return;
+
+    if (!st.eliminated) st.eliminated = {};
+    if (!st.eliminated[qNum]) st.eliminated[qNum] = {};
+    if (st.eliminated[qNum][optIdx]) {
+      delete st.eliminated[qNum][optIdx];
+    } else {
+      st.eliminated[qNum][optIdx] = true;
+      if (st.answers[qNum] === optIdx) {
+        delete st.answers[qNum];
+      }
+    }
+    st.status = 'in_progress';
     saveStore();
     renderApp();
     return;
