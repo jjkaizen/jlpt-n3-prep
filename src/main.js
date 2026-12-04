@@ -22,7 +22,7 @@ function detectInitialLevel() {
 }
 
 // Register Service Worker for offline PWA support on GrapheneOS & auto-refresh when a new build activates
-const DATA_BUILD_VER = 'v28';
+const DATA_BUILD_VER = 'v29';
 if ('serviceWorker' in navigator) {
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -106,6 +106,7 @@ const appState = {
   qDeckShowScript: false,
   qDeckShowPivot: false,
   qDeckEliminated: {},
+  activeStepHighlight: null,
   qDeckSessionRight: 0,
   qDeckSessionTotal: 0
 };
@@ -1105,6 +1106,23 @@ function renderExamPaperScreen() {
 
     // Render shared or individual reading/cloze passage if present
     if (q.passageText || q.passageTable) {
+      const grpId = q.passageGroupId || `q${q.qNum}`;
+      const hl = appState.activeStepHighlight;
+      let paperSpotStep = null;
+      let paperSpotQuotes = [];
+      let paperSpotReturnId = '';
+      if (hl && hl.targetKey.startsWith('paper-q')) {
+        const hlQNum = Number(hl.targetKey.slice('paper-q'.length));
+        const hlQ = exam.questions.find(x => x.qNum === hlQNum);
+        if (hlQ && (hlQ.qNum === q.qNum || (q.passageGroupId && hlQ.passageGroupId === q.passageGroupId))) {
+          paperSpotStep = hl.step;
+          paperSpotQuotes = extractStepQuotes(hlQ.flyerWalkthrough, hl.step);
+          paperSpotReturnId = hl.returnId;
+        }
+      }
+      const spotOnStep2 = paperSpotStep === 2;
+      const spotOnStep3 = paperSpotStep === 3;
+
       const titleBar = q.passageTitle
         ? `<div class="passage-title-bar">${renderClickableJapanese(q.passageTitle)}</div>`
         : '';
@@ -1114,25 +1132,40 @@ function renderExamPaperScreen() {
         .filter(Boolean)
         .map(
           (p, idx) =>
-            `<p class="passage-paragraph">${idx === 0 ? labelPrefix : ''}${renderClickableJapanese(
-              p
-            )}</p>`
+            `<p class="passage-paragraph">${idx === 0 ? labelPrefix : ''}${
+              spotOnStep2
+                ? renderTextWithSpotHighlights(p, paperSpotQuotes)
+                : renderClickableJapanese(p)
+            }</p>`
         )
         .join('');
 
       let tableHtml = '';
       if (q.passageTable) {
         const ths = q.passageTable.headers
-          .map(h => `<th>${renderClickableJapanese(h)}</th>`)
+          .map(h => {
+            const hit = spotOnStep2 && hasAnyQuoteMatch(h, paperSpotQuotes);
+            return `<th class="${hit ? 'step-spot-cell' : ''}">${
+              spotOnStep2 ? renderTextWithSpotHighlights(h, paperSpotQuotes) : renderClickableJapanese(h)
+            }</th>`;
+          })
           .join('');
         const trs = q.passageTable.rows
           .map(
             row =>
-              `<tr>${row.map(cell => `<td>${renderClickableJapanese(cell)}</td>`).join('')}</tr>`
+              `<tr>${row
+                .map(cell => {
+                  const hit = spotOnStep2 && hasAnyQuoteMatch(cell, paperSpotQuotes);
+                  return `<td class="${hit ? 'step-spot-cell' : ''}">${
+                    spotOnStep2 ? renderTextWithSpotHighlights(cell, paperSpotQuotes) : renderClickableJapanese(cell)
+                  }</td>`;
+                })
+                .join('')}</tr>`
           )
           .join('');
         tableHtml = `
-          <div class="info-table-wrap">
+          ${spotOnStep2 ? renderSpotBanner(2, paperSpotReturnId) : ''}
+          <div id="paper-table-${esc(grpId)}" class="info-table-wrap ${spotOnStep2 ? 'step-spot-focus' : ''}">
             <table class="info-table">
               <thead><tr>${ths}</tr></thead>
               <tbody>${trs}</tbody>
@@ -1142,7 +1175,13 @@ function renderExamPaperScreen() {
       }
 
       const notesHtml = q.passageNotes
-        ? `<div class="passage-notes">${renderClickableJapanese(q.passageNotes)}</div>`
+        ? `${spotOnStep3 ? renderSpotBanner(3, paperSpotReturnId) : ''}<div id="paper-notes-${esc(
+            grpId
+          )}" class="passage-notes ${spotOnStep3 ? 'step-spot-focus' : ''}">${
+            spotOnStep3
+              ? renderTextWithSpotHighlights(q.passageNotes, paperSpotQuotes)
+              : renderClickableJapanese(q.passageNotes)
+          }</div>`
         : '';
 
       questionsHtml += `
@@ -1350,7 +1389,13 @@ function renderExamPaperScreen() {
             }</b>
           </div>
           <div>${esc(q.explanation)}</div>
-          ${renderStepByStepProcessHtml(q)}
+          ${renderStepByStepProcessHtml(q, {
+            targetKey: `paper-q${q.qNum}`,
+            returnId: `paper-wt-${q.qNum}`,
+            promptId: `paper-prompt-${q.qNum}`,
+            tableId: `paper-table-${q.passageGroupId || `q${q.qNum}`}`,
+            notesId: `paper-notes-${q.passageGroupId || `q${q.qNum}`}`
+          })}
           <div class="elimination-list">
             <div class="elimination-title">🔍 Why Choices 1–${q.options.length} Are Right or Wrong:</div>
             ${eliminationRows}
@@ -1359,13 +1404,27 @@ function renderExamPaperScreen() {
       `;
     }
 
+    const paperHl = appState.activeStepHighlight;
+    const isPaperPromptSpot = !!(
+      paperHl &&
+      paperHl.targetKey === `paper-q${q.qNum}` &&
+      paperHl.step === 1 &&
+      q.flyerWalkthrough
+    );
+    const paperPromptQuotes = isPaperPromptSpot ? extractStepQuotes(q.flyerWalkthrough, 1) : [];
+
     questionsHtml += `
       <div class="question-block" id="q-block-${q.qNum}">
         ${listeningBoxHtml}
-        <div class="question-prompt-row">
+        ${isPaperPromptSpot ? renderSpotBanner(1, paperHl.returnId) : ''}
+        <div id="paper-prompt-${q.qNum}" class="question-prompt-row ${isPaperPromptSpot ? 'step-spot-focus' : ''}">
           <span class="q-number-box">${q.qNum}</span>
           <div class="q-prompt-text">
-            ${renderClickableJapanese(q.prompt, { hideReadingFor: hideReadingTarget })}
+            ${
+              isPaperPromptSpot
+                ? renderTextWithSpotHighlights(q.prompt, paperPromptQuotes)
+                : renderClickableJapanese(q.prompt, { hideReadingFor: hideReadingTarget })
+            }
           </div>
         </div>
         ${starBuilderHtml}
@@ -2261,7 +2320,89 @@ function getQuestionPaceSeconds(q) {
   return 60;
 }
 
-function renderStepByStepProcessHtml(q) {
+function extractStepQuotes(fw, stepNum) {
+  if (!fw) return [];
+  const raw =
+    stepNum === 1
+      ? (fw.step1 || []).join(' ')
+      : stepNum === 2
+      ? fw.step2 || ''
+      : stepNum === 3
+      ? fw.step3 || ''
+      : '';
+  const seen = new Set();
+  const list = [];
+  for (const m of String(raw).matchAll(/「([^」]+)」/g)) {
+    const s = m[1].trim();
+    if (s && !seen.has(s)) {
+      seen.add(s);
+      list.push(s);
+    }
+  }
+  return list.sort((a, b) => b.length - a.length);
+}
+
+function hasAnyQuoteMatch(text, quotes) {
+  if (!text || !quotes || !quotes.length) return false;
+  const str = String(text);
+  return quotes.some(q => q && str.includes(q));
+}
+
+function renderTextWithSpotHighlights(text, quotes, baseRenderer = renderClickableJapanese) {
+  if (!text) return '';
+  if (!quotes || !quotes.length) return baseRenderer(text);
+  const str = String(text);
+  const active = quotes.filter(q => q && str.includes(q));
+  if (!active.length) return baseRenderer(text);
+
+  // Protect <u>...</u> tags while finding non-overlapping matches longest-first
+  const uParts = str.split(/(<u>[\s\S]*?<\/u>)/g);
+  return uParts
+    .map(part => {
+      if (part.startsWith('<u>') && part.endsWith('</u>')) {
+        return baseRenderer(part);
+      }
+      const hits = [];
+      for (const q of active) {
+        let pos = 0;
+        while ((pos = part.indexOf(q, pos)) !== -1) {
+          const end = pos + q.length;
+          if (!hits.some(h => pos < h.end && end > h.start)) {
+            hits.push({ start: pos, end });
+          }
+          pos = end;
+        }
+      }
+      if (!hits.length) return baseRenderer(part);
+      hits.sort((a, b) => a.start - b.start);
+      let out = '';
+      let cursor = 0;
+      for (const h of hits) {
+        if (h.start > cursor) out += baseRenderer(part.slice(cursor, h.start));
+        out += `<mark class="step-spot-mark">${renderClickableJapanese(part.slice(h.start, h.end))}</mark>`;
+        cursor = h.end;
+      }
+      if (cursor < part.length) out += baseRenderer(part.slice(cursor));
+      return out;
+    })
+    .join('');
+}
+
+function renderSpotBanner(stepNum, returnId) {
+  const stepLabel =
+    stepNum === 1 ? 'Step 1 · Facts in Question' : stepNum === 2 ? 'Step 2 · Where to Look in Table' : 'Step 3 · Bottom ※ Notes';
+  return `
+    <div class="step-spot-banner">
+      <span>👁 Showing ${stepLabel}</span>
+      <span class="step-spot-banner-btns">
+        <button type="button" class="btn-spot-mini" data-action="scroll-to-el" data-target="${esc(returnId)}">⬇ Back to Steps</button>
+        <button type="button" class="btn-spot-mini" data-action="clear-step-highlight">✕ Clear</button>
+      </span>
+    </div>
+  `;
+}
+
+function renderStepByStepProcessHtml(q, ctx = null) {
   const m = q?.mondaiId || '';
 
   // Detailed question-specific 4-step walkthrough for Type A Poster/Flyer questions (r-m7)
@@ -2272,13 +2413,28 @@ function renderStepByStepProcessHtml(q) {
       ? `<div class="flyer-pattern-alert">${esc(fw.patternBanner)}</div>`
       : `<div class="flyer-pattern-normal">✓ Follows the normal Poster/Flyer pattern: Facts → Eliminate table rows → Apply bottom ※ notes → Final answer.</div>`;
 
+    const hl = appState.activeStepHighlight;
+    const isStepOn = n => !!(ctx && hl && hl.targetKey === ctx.targetKey && hl.step === n);
+    const showBtn = (stepNum, scrollId) => {
+      if (!ctx || !scrollId) return '';
+      const active = isStepOn(stepNum);
+      return `<button type="button" class="btn-step-show ${
+        active ? 'active' : ''
+      }" data-action="show-flyer-step" data-targetkey="${esc(ctx.targetKey)}" data-step="${stepNum}" data-scrollid="${esc(
+        scrollId
+      )}" data-returnid="${esc(ctx.returnId)}">${active ? '✓ Showing' : '👁 Show'}</button>`;
+    };
+
     return `
-      <div class="flyer-walkthrough-box">
+      <div class="flyer-walkthrough-box" ${ctx?.returnId ? `id="${esc(ctx.returnId)}"` : ''}>
         <div class="flyer-wt-header">🟢 TYPE A · Poster / Flyer — How to Solve THIS Question Step-by-Step</div>
         ${bannerHtml}
 
         <div class="flyer-wt-step">
-          <div class="flyer-wt-step-head">Step 1 — Read the Question First &amp; Pull Out the Facts</div>
+          <div class="flyer-wt-step-head-row">
+            <div class="flyer-wt-step-head" style="margin:0;">Step 1 — Read the Question First &amp; Pull Out the Facts</div>
+            ${showBtn(1, ctx?.promptId)}
+          </div>
           <div class="flyer-wt-general">General rule: Don’t read the flyer top-to-bottom. Pull out who, when, which plan, and what the question asks.</div>
           <div class="flyer-wt-specific">
             <div class="flyer-wt-spec-tag">👉 For this question:</div>
@@ -2287,7 +2443,10 @@ function renderStepByStepProcessHtml(q) {
         </div>
 
         <div class="flyer-wt-step">
-          <div class="flyer-wt-step-head">Step 2 — Use the Table (Eliminate Rows OR Lock Base Price)</div>
+          <div class="flyer-wt-step-head-row">
+            <div class="flyer-wt-step-head" style="margin:0;">Step 2 — Use the Table (Eliminate Rows OR Lock Base Price)</div>
+            ${showBtn(2, ctx?.tableId)}
+          </div>
           <div class="flyer-wt-general">General rule: Cross out rows that break the person’s facts—or if the plan is named, lock straight onto that row’s base price.</div>
           <div class="flyer-wt-specific">
             <div class="flyer-wt-spec-tag">👉 For this question:</div>
@@ -2296,7 +2455,10 @@ function renderStepByStepProcessHtml(q) {
         </div>
 
         <div class="flyer-wt-step">
-          <div class="flyer-wt-step-head">Step 3 — Read the Bottom ※ / ただし / （…） Notes All the Way to the End</div>
+          <div class="flyer-wt-step-head-row">
+            <div class="flyer-wt-step-head" style="margin:0;">Step 3 — Read the Bottom ※ / ただし / （…） Notes All the Way to the End</div>
+            ${showBtn(3, ctx?.notesId)}
+          </div>
           <div class="flyer-wt-general">General rule: Always check every ※ note—especially discounts, extra fees, and exceptions hidden inside parentheses （…）!</div>
           <div class="flyer-wt-specific">
             <div class="flyer-wt-spec-tag">👉 For this question:</div>
@@ -2558,6 +2720,7 @@ function loadCurrentQDeckCard() {
   appState.qDeckShowScript = false;
   appState.qDeckShowPivot = false;
   appState.qDeckEliminated = {};
+  appState.activeStepHighlight = null;
 
   if (!q.length) {
     appState.qDeckTotalSec = 45;
@@ -2872,7 +3035,16 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
     .join('');
 }
 
-// Optional Passage / Table Frame
+  // Active Flyer Step "👁 Show" Highlighting for Q-Deck
+  const qdHl = appState.activeStepHighlight;
+  const qdSpotStep =
+    qdHl && qdHl.targetKey === curCard.uid && curCard.flyerWalkthrough ? qdHl.step : null;
+  const qdSpotQuotes = qdSpotStep ? extractStepQuotes(curCard.flyerWalkthrough, qdSpotStep) : [];
+  const qdSpot1 = qdSpotStep === 1;
+  const qdSpot2 = qdSpotStep === 2;
+  const qdSpot3 = qdSpotStep === 3;
+
+  // Optional Passage / Table Frame
   let passageHtml = '';
   if (curCard.passageText || curCard.passageTable) {
     const showPivot = curCard.section === 'reading' && appState.qDeckShowPivot;
@@ -2911,19 +3083,54 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
     const paragraphs = paraList
       .map((p, idx) => {
         const isLastPara = idx === paraList.length - 1 && !curCard.passageNotes;
-        return `<p class="passage-paragraph">${renderPassageWithPivots(p, showPivot, needsFallback && isLastPara)}</p>`;
+        const innerHtml = qdSpot2
+          ? renderTextWithSpotHighlights(p, qdSpotQuotes, s =>
+              renderPassageWithPivots(s, showPivot, needsFallback && isLastPara)
+            )
+          : renderPassageWithPivots(p, showPivot, needsFallback && isLastPara);
+        return `<p class="passage-paragraph">${innerHtml}</p>`;
       })
       .join('');
     let tableHtml = '';
     if (curCard.passageTable) {
-      const ths = curCard.passageTable.headers.map(h => `<th>${renderClickableJapanese(h)}</th>`).join('');
-      const trs = curCard.passageTable.rows
-        .map(row => `<tr>${row.map(cell => `<td>${renderClickableJapanese(cell)}</td>`).join('')}</tr>`)
+      const ths = curCard.passageTable.headers
+        .map(h => {
+          const hit = qdSpot2 && hasAnyQuoteMatch(h, qdSpotQuotes);
+          return `<th class="${hit ? 'step-spot-cell' : ''}">${
+            qdSpot2 ? renderTextWithSpotHighlights(h, qdSpotQuotes) : renderClickableJapanese(h)
+          }</th>`;
+        })
         .join('');
-      tableHtml = `<div class="info-table-wrap"><table class="info-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
+      const trs = curCard.passageTable.rows
+        .map(
+          row =>
+            `<tr>${row
+              .map(cell => {
+                const hit = qdSpot2 && hasAnyQuoteMatch(cell, qdSpotQuotes);
+                return `<td class="${hit ? 'step-spot-cell' : ''}">${
+                  qdSpot2 ? renderTextWithSpotHighlights(cell, qdSpotQuotes) : renderClickableJapanese(cell)
+                }</td>`;
+              })
+              .join('')}</tr>`
+        )
+        .join('');
+      tableHtml = `
+        ${qdSpot2 ? renderSpotBanner(2, 'qdeck-flyer-wt') : ''}
+        <div id="qdeck-table-wrap" class="info-table-wrap ${qdSpot2 ? 'step-spot-focus' : ''}">
+          <table class="info-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>
+        </div>
+      `;
     }
     const notesHtml = curCard.passageNotes
-      ? `<div class="passage-notes">${renderPassageWithPivots(curCard.passageNotes, showPivot, needsFallback)}</div>`
+      ? `${qdSpot3 ? renderSpotBanner(3, 'qdeck-flyer-wt') : ''}<div id="qdeck-notes-box" class="passage-notes ${
+          qdSpot3 ? 'step-spot-focus' : ''
+        }">${
+          qdSpot3
+            ? renderTextWithSpotHighlights(curCard.passageNotes, qdSpotQuotes, s =>
+                renderPassageWithPivots(s, showPivot, needsFallback)
+              )
+            : renderPassageWithPivots(curCard.passageNotes, showPivot, needsFallback)
+        }</div>`
       : '';
     passageHtml = `
       ${pivotToolbarHtml}
@@ -3100,7 +3307,13 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
       <div class="explanation-box ${isRight ? 'is-correct' : 'is-wrong'}" style="margin-top:0.85rem;">
         <div style="font-size:0.94rem; margin-bottom:0.35rem;"><b>${verdictHeader}</b></div>
         <div>${esc(curCard.explanation)}</div>
-        ${renderStepByStepProcessHtml(curCard)}
+        ${renderStepByStepProcessHtml(curCard, {
+          targetKey: curCard.uid,
+          returnId: 'qdeck-flyer-wt',
+          promptId: 'qdeck-prompt-row',
+          tableId: 'qdeck-table-wrap',
+          notesId: 'qdeck-notes-box'
+        })}
         <div class="elimination-list">
           <div class="elimination-title">🔍 Why Choices 1–${curCard.options.length} Are Right or Wrong:</div>
           ${elimRows}
@@ -3157,9 +3370,12 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
         ${passageHtml}
         ${listeningHtml}
 
-        <div class="question-prompt-row" style="margin-top:0.5rem;">
+        ${qdSpot1 ? renderSpotBanner(1, 'qdeck-flyer-wt') : ''}
+        <div id="qdeck-prompt-row" class="question-prompt-row ${qdSpot1 ? 'step-spot-focus' : ''}" style="margin-top:0.5rem;">
           <span class="q-number-box">Q</span>
-          <div class="q-prompt-text">${renderClickableJapanese(curCard.prompt)}</div>
+          <div class="q-prompt-text">${
+            qdSpot1 ? renderTextWithSpotHighlights(curCard.prompt, qdSpotQuotes) : renderClickableJapanese(curCard.prompt)
+          }</div>
         </div>
 
         ${starHtml}
@@ -3479,6 +3695,43 @@ document.addEventListener('click', event => {
   if (action === 'qdeck-toggle-pivot') {
     appState.qDeckShowPivot = !appState.qDeckShowPivot;
     renderApp();
+    return;
+  }
+
+  if (action === 'show-flyer-step') {
+    const targetKey = actionEl.getAttribute('data-targetkey');
+    const step = Number(actionEl.getAttribute('data-step'));
+    const scrollId = actionEl.getAttribute('data-scrollid');
+    const returnId = actionEl.getAttribute('data-returnid');
+    const cur = appState.activeStepHighlight;
+    if (cur && cur.targetKey === targetKey && cur.step === step) {
+      appState.activeStepHighlight = null;
+      renderApp();
+      return;
+    }
+    appState.activeStepHighlight = { targetKey, step, returnId };
+    renderApp();
+    if (scrollId) {
+      setTimeout(() => {
+        const el = document.getElementById(scrollId);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 30);
+    }
+    return;
+  }
+
+  if (action === 'clear-step-highlight') {
+    appState.activeStepHighlight = null;
+    renderApp();
+    return;
+  }
+
+  if (action === 'scroll-to-el') {
+    const targetId = actionEl.getAttribute('data-target');
+    if (targetId) {
+      const el = document.getElementById(targetId);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
     return;
   }
 
