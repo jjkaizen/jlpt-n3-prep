@@ -1,4 +1,4 @@
-const CACHE_NAME = 'jlpt-n3-daily-v29';
+const CACHE_NAME = 'jlpt-n3-daily-v30';
 
 self.addEventListener('install', event => {
   self.skipWaiting();
@@ -16,9 +16,10 @@ self.addEventListener('activate', event => {
   );
 });
 
-// Network-first with offline cache fallback so updates always show immediately when online
+// Network-first with offline cache fallback; skip PDFs so mobile downloads work cleanly
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
+  if (event.request.url.toLowerCase().includes('.pdf')) return;
   event.respondWith(
     fetch(event.request)
       .then(networkResponse => {

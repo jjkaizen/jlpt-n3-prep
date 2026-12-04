@@ -22,7 +22,7 @@ function detectInitialLevel() {
 }
 
 // Register Service Worker for offline PWA support on GrapheneOS & auto-refresh when a new build activates
-const DATA_BUILD_VER = 'v29';
+const DATA_BUILD_VER = 'v30';
 if ('serviceWorker' in navigator) {
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -1109,19 +1109,24 @@ function renderExamPaperScreen() {
       const grpId = q.passageGroupId || `q${q.qNum}`;
       const hl = appState.activeStepHighlight;
       let paperSpotStep = null;
+      let paperSpotKind = 'A';
       let paperSpotQuotes = [];
       let paperSpotReturnId = '';
       if (hl && hl.targetKey.startsWith('paper-q')) {
         const hlQNum = Number(hl.targetKey.slice('paper-q'.length));
         const hlQ = exam.questions.find(x => x.qNum === hlQNum);
-        if (hlQ && (hlQ.qNum === q.qNum || (q.passageGroupId && hlQ.passageGroupId === q.passageGroupId))) {
+        const hlWt = getQuestionWalkthrough(hlQ);
+        if (hlQ && hlWt && (hlQ.qNum === q.qNum || (q.passageGroupId && hlQ.passageGroupId === q.passageGroupId))) {
           paperSpotStep = hl.step;
-          paperSpotQuotes = extractStepQuotes(hlQ.flyerWalkthrough, hl.step);
+          paperSpotKind = hlWt.kind;
+          paperSpotQuotes = extractStepQuotes(hlWt, hl.step);
           paperSpotReturnId = hl.returnId;
         }
       }
       const spotOnStep2 = paperSpotStep === 2;
       const spotOnStep3 = paperSpotStep === 3;
+      const spotPassageText = (paperSpotKind === 'A' && spotOnStep2) || (paperSpotKind !== 'A' && (spotOnStep2 || spotOnStep3));
+      const spotNotesText = (paperSpotKind === 'A' && spotOnStep3) || (paperSpotKind !== 'A' && (spotOnStep2 || spotOnStep3));
 
       const titleBar = q.passageTitle
         ? `<div class="passage-title-bar">${renderClickableJapanese(q.passageTitle)}</div>`
@@ -1133,7 +1138,7 @@ function renderExamPaperScreen() {
         .map(
           (p, idx) =>
             `<p class="passage-paragraph">${idx === 0 ? labelPrefix : ''}${
-              spotOnStep2
+              spotPassageText
                 ? renderTextWithSpotHighlights(p, paperSpotQuotes)
                 : renderClickableJapanese(p)
             }</p>`
@@ -1144,9 +1149,9 @@ function renderExamPaperScreen() {
       if (q.passageTable) {
         const ths = q.passageTable.headers
           .map(h => {
-            const hit = spotOnStep2 && hasAnyQuoteMatch(h, paperSpotQuotes);
+            const hit = paperSpotKind === 'A' && spotOnStep2 && hasAnyQuoteMatch(h, paperSpotQuotes);
             return `<th class="${hit ? 'step-spot-cell' : ''}">${
-              spotOnStep2 ? renderTextWithSpotHighlights(h, paperSpotQuotes) : renderClickableJapanese(h)
+              paperSpotKind === 'A' && spotOnStep2 ? renderTextWithSpotHighlights(h, paperSpotQuotes) : renderClickableJapanese(h)
             }</th>`;
           })
           .join('');
@@ -1155,17 +1160,17 @@ function renderExamPaperScreen() {
             row =>
               `<tr>${row
                 .map(cell => {
-                  const hit = spotOnStep2 && hasAnyQuoteMatch(cell, paperSpotQuotes);
+                  const hit = paperSpotKind === 'A' && spotOnStep2 && hasAnyQuoteMatch(cell, paperSpotQuotes);
                   return `<td class="${hit ? 'step-spot-cell' : ''}">${
-                    spotOnStep2 ? renderTextWithSpotHighlights(cell, paperSpotQuotes) : renderClickableJapanese(cell)
+                    paperSpotKind === 'A' && spotOnStep2 ? renderTextWithSpotHighlights(cell, paperSpotQuotes) : renderClickableJapanese(cell)
                   }</td>`;
                 })
                 .join('')}</tr>`
           )
           .join('');
         tableHtml = `
-          ${spotOnStep2 ? renderSpotBanner(2, paperSpotReturnId) : ''}
-          <div id="paper-table-${esc(grpId)}" class="info-table-wrap ${spotOnStep2 ? 'step-spot-focus' : ''}">
+          ${paperSpotKind === 'A' && spotOnStep2 ? renderSpotBanner(2, paperSpotReturnId, 'A') : ''}
+          <div id="paper-table-${esc(grpId)}" class="info-table-wrap ${paperSpotKind === 'A' && spotOnStep2 ? 'step-spot-focus' : ''}">
             <table class="info-table">
               <thead><tr>${ths}</tr></thead>
               <tbody>${trs}</tbody>
@@ -1175,17 +1180,20 @@ function renderExamPaperScreen() {
       }
 
       const notesHtml = q.passageNotes
-        ? `${spotOnStep3 ? renderSpotBanner(3, paperSpotReturnId) : ''}<div id="paper-notes-${esc(
+        ? `${paperSpotKind === 'A' && spotOnStep3 ? renderSpotBanner(3, paperSpotReturnId, 'A') : ''}<div id="paper-notes-${esc(
             grpId
-          )}" class="passage-notes ${spotOnStep3 ? 'step-spot-focus' : ''}">${
-            spotOnStep3
+          )}" class="passage-notes ${paperSpotKind === 'A' && spotOnStep3 ? 'step-spot-focus' : ''}">${
+            spotNotesText
               ? renderTextWithSpotHighlights(q.passageNotes, paperSpotQuotes)
               : renderClickableJapanese(q.passageNotes)
           }</div>`
         : '';
 
       questionsHtml += `
-        <div class="reading-passage-box style-${q.passageStyle || 'essay'}">
+        ${paperSpotKind !== 'A' && (spotOnStep2 || spotOnStep3) ? renderSpotBanner(paperSpotStep, paperSpotReturnId, paperSpotKind) : ''}
+        <div id="paper-passage-${esc(grpId)}" class="reading-passage-box style-${q.passageStyle || 'essay'} ${
+          paperSpotKind !== 'A' && (spotOnStep2 || spotOnStep3) ? 'step-spot-focus' : ''
+        }">
           ${titleBar}
           ${paragraphs}
           ${tableHtml}
@@ -1393,6 +1401,7 @@ function renderExamPaperScreen() {
             targetKey: `paper-q${q.qNum}`,
             returnId: `paper-wt-${q.qNum}`,
             promptId: `paper-prompt-${q.qNum}`,
+            passageId: `paper-passage-${q.passageGroupId || `q${q.qNum}`}`,
             tableId: `paper-table-${q.passageGroupId || `q${q.qNum}`}`,
             notesId: `paper-notes-${q.passageGroupId || `q${q.qNum}`}`
           })}
@@ -1405,18 +1414,19 @@ function renderExamPaperScreen() {
     }
 
     const paperHl = appState.activeStepHighlight;
+    const paperWt = getQuestionWalkthrough(q);
     const isPaperPromptSpot = !!(
       paperHl &&
       paperHl.targetKey === `paper-q${q.qNum}` &&
       paperHl.step === 1 &&
-      q.flyerWalkthrough
+      paperWt
     );
-    const paperPromptQuotes = isPaperPromptSpot ? extractStepQuotes(q.flyerWalkthrough, 1) : [];
+    const paperPromptQuotes = isPaperPromptSpot ? extractStepQuotes(paperWt, 1) : [];
 
     questionsHtml += `
       <div class="question-block" id="q-block-${q.qNum}">
         ${listeningBoxHtml}
-        ${isPaperPromptSpot ? renderSpotBanner(1, paperHl.returnId) : ''}
+        ${isPaperPromptSpot ? renderSpotBanner(1, paperHl.returnId, paperWt.kind) : ''}
         <div id="paper-prompt-${q.qNum}" class="question-prompt-row ${isPaperPromptSpot ? 'step-spot-focus' : ''}">
           <span class="q-number-box">${q.qNum}</span>
           <div class="q-prompt-text">
@@ -2320,8 +2330,16 @@ function getQuestionPaceSeconds(q) {
   return 60;
 }
 
-function extractStepQuotes(fw, stepNum) {
-  if (!fw) return [];
+function getQuestionWalkthrough(q) {
+  if (!q) return null;
+  if (q.flyerWalkthrough) return { kind: 'A', data: q.flyerWalkthrough };
+  if (q.readingWalkthrough) return { kind: q.readingWalkthrough.type || 'D', data: q.readingWalkthrough };
+  return null;
+}
+
+function extractStepQuotes(wtObj, stepNum) {
+  if (!wtObj) return [];
+  const fw = wtObj.data || wtObj;
   const raw =
     stepNum === 1
       ? (fw.step1 || []).join(' ')
@@ -2344,53 +2362,64 @@ function extractStepQuotes(fw, stepNum) {
 
 function hasAnyQuoteMatch(text, quotes) {
   if (!text || !quotes || !quotes.length) return false;
-  const str = String(text);
+  const str = String(text).replace(/<\/?u>/g, '');
   return quotes.some(q => q && str.includes(q));
+}
+
+function highlightSegmentQuotes(part, activeQuotes, baseRenderer) {
+  const hits = [];
+  for (const q of activeQuotes) {
+    let pos = 0;
+    while ((pos = part.indexOf(q, pos)) !== -1) {
+      const end = pos + q.length;
+      if (!hits.some(h => pos < h.end && end > h.start)) {
+        hits.push({ start: pos, end });
+      }
+      pos = end;
+    }
+  }
+  if (!hits.length) return baseRenderer(part);
+  hits.sort((a, b) => a.start - b.start);
+  let out = '';
+  let cursor = 0;
+  for (const h of hits) {
+    if (h.start > cursor) out += baseRenderer(part.slice(cursor, h.start));
+    out += `<mark class="step-spot-mark">${renderClickableJapanese(part.slice(h.start, h.end))}</mark>`;
+    cursor = h.end;
+  }
+  if (cursor < part.length) out += baseRenderer(part.slice(cursor));
+  return out;
 }
 
 function renderTextWithSpotHighlights(text, quotes, baseRenderer = renderClickableJapanese) {
   if (!text) return '';
   if (!quotes || !quotes.length) return baseRenderer(text);
   const str = String(text);
-  const active = quotes.filter(q => q && str.includes(q));
+  const plain = str.replace(/<\/?u>/g, '');
+  const active = quotes.filter(q => q && plain.includes(q));
   if (!active.length) return baseRenderer(text);
 
-  // Protect <u>...</u> tags while finding non-overlapping matches longest-first
+  // Preserve <u>...</u> tags AND highlight matches inside them (crucial for Type C!)
   const uParts = str.split(/(<u>[\s\S]*?<\/u>)/g);
   return uParts
     .map(part => {
       if (part.startsWith('<u>') && part.endsWith('</u>')) {
-        return baseRenderer(part);
+        const inner = part.slice(3, -4);
+        return `<u>${highlightSegmentQuotes(inner, active, renderClickableJapanese)}</u>`;
       }
-      const hits = [];
-      for (const q of active) {
-        let pos = 0;
-        while ((pos = part.indexOf(q, pos)) !== -1) {
-          const end = pos + q.length;
-          if (!hits.some(h => pos < h.end && end > h.start)) {
-            hits.push({ start: pos, end });
-          }
-          pos = end;
-        }
-      }
-      if (!hits.length) return baseRenderer(part);
-      hits.sort((a, b) => a.start - b.start);
-      let out = '';
-      let cursor = 0;
-      for (const h of hits) {
-        if (h.start > cursor) out += baseRenderer(part.slice(cursor, h.start));
-        out += `<mark class="step-spot-mark">${renderClickableJapanese(part.slice(h.start, h.end))}</mark>`;
-        cursor = h.end;
-      }
-      if (cursor < part.length) out += baseRenderer(part.slice(cursor));
-      return out;
+      return highlightSegmentQuotes(part, active, baseRenderer);
     })
     .join('');
 }
 
-function renderSpotBanner(stepNum, returnId) {
-  const stepLabel =
-    stepNum === 1 ? 'Step 1 · Facts in Question' : stepNum === 2 ? 'Step 2 · Where to Look in Table' : 'Step 3 · Bottom ※ Notes';
+function renderSpotBanner(stepNum, returnId, kind = 'A') {
+  const labelsByKind = {
+    A: { 1: 'Step 1 · Facts in Question', 2: 'Step 2 · Where to Look in Table', 3: 'Step 3 · Bottom ※ Notes' },
+    B: { 1: 'Step 1 · What the Question Asks', 2: 'Step 2 · Setup / Old Rule to Skip', 3: 'Step 3 · Key Rule / Action / Deadline' },
+    C: { 1: 'Step 1 · What the Question Asks', 2: 'Step 2 · Exact Underlined Line', 3: 'Step 3 · Clue Right Before / After' },
+    D: { 1: 'Step 1 · What the Question Asks', 2: 'Step 2 · Setup / Background to Watch', 3: 'Step 3 · Pivot & Real Answer Line' }
+  };
+  const stepLabel = labelsByKind[kind]?.[stepNum] || `Step ${stepNum} Highlight`;
   return `
     <div class="step-spot-banner">
       <span>👁 Showing ${stepLabel}</span>
@@ -2404,14 +2433,76 @@ function renderSpotBanner(stepNum, returnId) {
 
 function renderStepByStepProcessHtml(q, ctx = null) {
   const m = q?.mondaiId || '';
+  const wt = getQuestionWalkthrough(q);
 
-  // Detailed question-specific 4-step walkthrough for Type A Poster/Flyer questions (r-m7)
-  if (q?.flyerWalkthrough) {
-    const fw = q.flyerWalkthrough;
+  // Detailed question-specific 4-step walkthrough for ALL 176 N3 Reading questions (Types A, B, C, D)
+  if (wt) {
+    const kind = wt.kind;
+    const fw = wt.data;
     const factsList = (fw.step1 || []).map(item => `<li>${esc(item)}</li>`).join('');
+
+    const cfg = {
+      A: {
+        themeCls: 'theme-a',
+        header: '🟢 TYPE A · Poster / Flyer — How to Solve THIS Question Step-by-Step',
+        normalBanner: '✓ Follows the normal Poster/Flyer pattern: Facts → Eliminate table rows → Apply bottom ※ notes → Final answer.',
+        s1Head: 'Step 1 — Read the Question First & Pull Out the Facts',
+        s1Gen: 'General rule: Don’t read the flyer top-to-bottom. Pull out who, when, which plan, and what the question asks.',
+        s2Head: 'Step 2 — Use the Table (Eliminate Rows OR Lock Base Price)',
+        s2Gen: 'General rule: Cross out rows that break the person’s facts—or if the plan is named, lock straight onto that row’s base price.',
+        s3Head: 'Step 3 — Read the Bottom ※ / ただし / （…） Notes All the Way to the End',
+        s3Gen: 'General rule: Always check every ※ note—especially discounts, extra fees, and exceptions hidden inside parentheses （…）!',
+        s4Head: 'Step 4 — Final Math / Remaining Choices → Winner',
+        s2Scroll: ctx?.tableId || ctx?.passageId,
+        s3Scroll: ctx?.notesId || ctx?.passageId
+      },
+      B: {
+        themeCls: 'theme-b',
+        header: '🔵 TYPE B · Email / Office Notice — How to Solve THIS Question Step-by-Step',
+        normalBanner: '✓ Follows the normal Email/Notice pattern: Question first → Skip greeting/old rule → Jump to key action/change.',
+        s1Head: 'Step 1 — Read the 1-Line Question First',
+        s1Gen: 'General rule: Spot whether it asks “What must you do?”, “When is the new deadline?”, or “What changed?”.',
+        s2Head: 'Step 2 — Skip the Polite Greeting & Old-Rule Setup (通常)',
+        s2Gen: 'General rule: Don’t pick the usual/old rule at the top as your answer—that is the #1 email trap.',
+        s3Head: 'Step 3 — Jump Straight to the Key Rule / Action / Deadline',
+        s3Gen: 'General rule: Lock onto しかし / ただし / つきましては / なお / 必ず / 締め切り / 〜てください.',
+        s4Head: 'Step 4 — Match the Surviving Choice → Winner',
+        s2Scroll: ctx?.passageId,
+        s3Scroll: ctx?.passageId
+      },
+      C: {
+        themeCls: 'theme-c',
+        header: '🟣 TYPE C · Underlined Line (＿＿線) — How to Solve THIS Question Step-by-Step',
+        normalBanner: '✓ Follows the normal Underlined-Line pattern: Question first → Jump to underline → Check 1–2 lines before/after → Rephrase.',
+        s1Head: 'Step 1 — Read the Question First',
+        s1Gen: 'General rule: Check if it asks for a reference (これ/それ), reason (なぜか), or meaning (どういうことか).',
+        s2Head: 'Step 2 — Jump Straight to the Underlined Line',
+        s2Gen: 'General rule: Don’t read the whole essay top-to-bottom first—go directly to the exact underlined sentence.',
+        s3Head: 'Step 3 — Check 1–2 Lines Right Before / After the Underline',
+        s3Gen: 'General rule: For これ/それ look right BEFORE; for なぜか (“why?”) look right BEFORE & AFTER (spot から / ので / ため).',
+        s4Head: 'Step 4 — Match the Same Idea in Different Words → Winner',
+        s2Scroll: ctx?.passageId,
+        s3Scroll: ctx?.passageId
+      },
+      D: {
+        themeCls: 'theme-d',
+        header: '🟠 TYPE D · No Underline / Main Idea — How to Solve THIS Question Step-by-Step',
+        normalBanner: '✓ Follows the normal Main-Idea pattern: Question first → Ignore Setup trap → Read after しかし/つまり or last paragraph → Rephrase.',
+        s1Head: 'Step 1 — Read the Question First',
+        s1Gen: 'General rule: Know what you are hunting for (writer’s main point, reason, or advice) before reading.',
+        s2Head: 'Step 2 — Spot the Setup / Background (Trap to Ignore)',
+        s2Gen: 'General rule: Watch out for opening setups (確かに / もちろん / common view)—choices repeating these are usually traps!',
+        s3Head: 'Step 3 — Lock Onto the Pivot / Real Answer Sentence',
+        s3Gen: 'General rule: Read right after しかし / でも / ところが / つまり and check the final paragraph (〜と思う / 〜大切だ).',
+        s4Head: 'Step 4 — Match the Paraphrase & Kill Unmentioned Advice → Winner',
+        s2Scroll: ctx?.passageId,
+        s3Scroll: ctx?.passageId
+      }
+    }[kind];
+
     const bannerHtml = fw.patternBanner
       ? `<div class="flyer-pattern-alert">${esc(fw.patternBanner)}</div>`
-      : `<div class="flyer-pattern-normal">✓ Follows the normal Poster/Flyer pattern: Facts → Eliminate table rows → Apply bottom ※ notes → Final answer.</div>`;
+      : `<div class="flyer-pattern-normal">${cfg.normalBanner}</div>`;
 
     const hl = appState.activeStepHighlight;
     const isStepOn = n => !!(ctx && hl && hl.targetKey === ctx.targetKey && hl.step === n);
@@ -2426,16 +2517,16 @@ function renderStepByStepProcessHtml(q, ctx = null) {
     };
 
     return `
-      <div class="flyer-walkthrough-box" ${ctx?.returnId ? `id="${esc(ctx.returnId)}"` : ''}>
-        <div class="flyer-wt-header">🟢 TYPE A · Poster / Flyer — How to Solve THIS Question Step-by-Step</div>
+      <div class="flyer-walkthrough-box ${cfg.themeCls}" ${ctx?.returnId ? `id="${esc(ctx.returnId)}"` : ''}>
+        <div class="flyer-wt-header">${cfg.header}</div>
         ${bannerHtml}
 
         <div class="flyer-wt-step">
           <div class="flyer-wt-step-head-row">
-            <div class="flyer-wt-step-head" style="margin:0;">Step 1 — Read the Question First &amp; Pull Out the Facts</div>
+            <div class="flyer-wt-step-head" style="margin:0;">${cfg.s1Head}</div>
             ${showBtn(1, ctx?.promptId)}
           </div>
-          <div class="flyer-wt-general">General rule: Don’t read the flyer top-to-bottom. Pull out who, when, which plan, and what the question asks.</div>
+          <div class="flyer-wt-general">${cfg.s1Gen}</div>
           <div class="flyer-wt-specific">
             <div class="flyer-wt-spec-tag">👉 For this question:</div>
             <ul class="flyer-wt-facts">${factsList}</ul>
@@ -2444,10 +2535,10 @@ function renderStepByStepProcessHtml(q, ctx = null) {
 
         <div class="flyer-wt-step">
           <div class="flyer-wt-step-head-row">
-            <div class="flyer-wt-step-head" style="margin:0;">Step 2 — Use the Table (Eliminate Rows OR Lock Base Price)</div>
-            ${showBtn(2, ctx?.tableId)}
+            <div class="flyer-wt-step-head" style="margin:0;">${cfg.s2Head}</div>
+            ${showBtn(2, cfg.s2Scroll)}
           </div>
-          <div class="flyer-wt-general">General rule: Cross out rows that break the person’s facts—or if the plan is named, lock straight onto that row’s base price.</div>
+          <div class="flyer-wt-general">${cfg.s2Gen}</div>
           <div class="flyer-wt-specific">
             <div class="flyer-wt-spec-tag">👉 For this question:</div>
             <div>${esc(fw.step2)}</div>
@@ -2456,10 +2547,10 @@ function renderStepByStepProcessHtml(q, ctx = null) {
 
         <div class="flyer-wt-step">
           <div class="flyer-wt-step-head-row">
-            <div class="flyer-wt-step-head" style="margin:0;">Step 3 — Read the Bottom ※ / ただし / （…） Notes All the Way to the End</div>
-            ${showBtn(3, ctx?.notesId)}
+            <div class="flyer-wt-step-head" style="margin:0;">${cfg.s3Head}</div>
+            ${showBtn(3, cfg.s3Scroll)}
           </div>
-          <div class="flyer-wt-general">General rule: Always check every ※ note—especially discounts, extra fees, and exceptions hidden inside parentheses （…）!</div>
+          <div class="flyer-wt-general">${cfg.s3Gen}</div>
           <div class="flyer-wt-specific">
             <div class="flyer-wt-spec-tag">👉 For this question:</div>
             <div>${esc(fw.step3)}</div>
@@ -2467,7 +2558,7 @@ function renderStepByStepProcessHtml(q, ctx = null) {
         </div>
 
         <div class="flyer-wt-step flyer-wt-final">
-          <div class="flyer-wt-step-head">Step 4 — Final Math / Remaining Choices → Winner</div>
+          <div class="flyer-wt-step-head">${cfg.s4Head}</div>
           <div class="flyer-wt-specific" style="border-left-color:#15803d; background:#dcfce7;">
             <div><b>${esc(fw.step4)}</b></div>
           </div>
@@ -3035,14 +3126,17 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
     .join('');
 }
 
-  // Active Flyer Step "👁 Show" Highlighting for Q-Deck
+  // Active Step "👁 Show" Highlighting for ALL Reading Types (A, B, C, D) in Q-Deck
   const qdHl = appState.activeStepHighlight;
-  const qdSpotStep =
-    qdHl && qdHl.targetKey === curCard.uid && curCard.flyerWalkthrough ? qdHl.step : null;
-  const qdSpotQuotes = qdSpotStep ? extractStepQuotes(curCard.flyerWalkthrough, qdSpotStep) : [];
+  const qdWt = getQuestionWalkthrough(curCard);
+  const qdSpotStep = qdHl && qdHl.targetKey === curCard.uid && qdWt ? qdHl.step : null;
+  const qdSpotKind = qdWt ? qdWt.kind : 'A';
+  const qdSpotQuotes = qdSpotStep ? extractStepQuotes(qdWt, qdSpotStep) : [];
   const qdSpot1 = qdSpotStep === 1;
   const qdSpot2 = qdSpotStep === 2;
   const qdSpot3 = qdSpotStep === 3;
+  const qdSpotPassage = (qdSpotKind === 'A' && qdSpot2) || (qdSpotKind !== 'A' && (qdSpot2 || qdSpot3));
+  const qdSpotNotes = (qdSpotKind === 'A' && qdSpot3) || (qdSpotKind !== 'A' && (qdSpot2 || qdSpot3));
 
   // Optional Passage / Table Frame
   let passageHtml = '';
@@ -3083,7 +3177,7 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
     const paragraphs = paraList
       .map((p, idx) => {
         const isLastPara = idx === paraList.length - 1 && !curCard.passageNotes;
-        const innerHtml = qdSpot2
+        const innerHtml = qdSpotPassage
           ? renderTextWithSpotHighlights(p, qdSpotQuotes, s =>
               renderPassageWithPivots(s, showPivot, needsFallback && isLastPara)
             )
@@ -3095,9 +3189,9 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
     if (curCard.passageTable) {
       const ths = curCard.passageTable.headers
         .map(h => {
-          const hit = qdSpot2 && hasAnyQuoteMatch(h, qdSpotQuotes);
+          const hit = qdSpotKind === 'A' && qdSpot2 && hasAnyQuoteMatch(h, qdSpotQuotes);
           return `<th class="${hit ? 'step-spot-cell' : ''}">${
-            qdSpot2 ? renderTextWithSpotHighlights(h, qdSpotQuotes) : renderClickableJapanese(h)
+            qdSpotKind === 'A' && qdSpot2 ? renderTextWithSpotHighlights(h, qdSpotQuotes) : renderClickableJapanese(h)
           }</th>`;
         })
         .join('');
@@ -3106,26 +3200,26 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
           row =>
             `<tr>${row
               .map(cell => {
-                const hit = qdSpot2 && hasAnyQuoteMatch(cell, qdSpotQuotes);
+                const hit = qdSpotKind === 'A' && qdSpot2 && hasAnyQuoteMatch(cell, qdSpotQuotes);
                 return `<td class="${hit ? 'step-spot-cell' : ''}">${
-                  qdSpot2 ? renderTextWithSpotHighlights(cell, qdSpotQuotes) : renderClickableJapanese(cell)
+                  qdSpotKind === 'A' && qdSpot2 ? renderTextWithSpotHighlights(cell, qdSpotQuotes) : renderClickableJapanese(cell)
                 }</td>`;
               })
               .join('')}</tr>`
         )
         .join('');
       tableHtml = `
-        ${qdSpot2 ? renderSpotBanner(2, 'qdeck-flyer-wt') : ''}
-        <div id="qdeck-table-wrap" class="info-table-wrap ${qdSpot2 ? 'step-spot-focus' : ''}">
+        ${qdSpotKind === 'A' && qdSpot2 ? renderSpotBanner(2, 'qdeck-flyer-wt', 'A') : ''}
+        <div id="qdeck-table-wrap" class="info-table-wrap ${qdSpotKind === 'A' && qdSpot2 ? 'step-spot-focus' : ''}">
           <table class="info-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>
         </div>
       `;
     }
     const notesHtml = curCard.passageNotes
-      ? `${qdSpot3 ? renderSpotBanner(3, 'qdeck-flyer-wt') : ''}<div id="qdeck-notes-box" class="passage-notes ${
-          qdSpot3 ? 'step-spot-focus' : ''
+      ? `${qdSpotKind === 'A' && qdSpot3 ? renderSpotBanner(3, 'qdeck-flyer-wt', 'A') : ''}<div id="qdeck-notes-box" class="passage-notes ${
+          qdSpotKind === 'A' && qdSpot3 ? 'step-spot-focus' : ''
         }">${
-          qdSpot3
+          qdSpotNotes
             ? renderTextWithSpotHighlights(curCard.passageNotes, qdSpotQuotes, s =>
                 renderPassageWithPivots(s, showPivot, needsFallback)
               )
@@ -3134,7 +3228,10 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
       : '';
     passageHtml = `
       ${pivotToolbarHtml}
-      <div class="reading-passage-box style-${curCard.passageStyle || 'essay'}" style="margin-top:0.35rem;">
+      ${qdSpotKind !== 'A' && (qdSpot2 || qdSpot3) ? renderSpotBanner(qdSpotStep, 'qdeck-flyer-wt', qdSpotKind) : ''}
+      <div id="qdeck-passage-box" class="reading-passage-box style-${curCard.passageStyle || 'essay'} ${
+        qdSpotKind !== 'A' && (qdSpot2 || qdSpot3) ? 'step-spot-focus' : ''
+      }" style="margin-top:0.35rem;">
         ${titleBar}
         ${paragraphs}
         ${tableHtml}
@@ -3311,6 +3408,7 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
           targetKey: curCard.uid,
           returnId: 'qdeck-flyer-wt',
           promptId: 'qdeck-prompt-row',
+          passageId: 'qdeck-passage-box',
           tableId: 'qdeck-table-wrap',
           notesId: 'qdeck-notes-box'
         })}
@@ -3370,7 +3468,7 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
         ${passageHtml}
         ${listeningHtml}
 
-        ${qdSpot1 ? renderSpotBanner(1, 'qdeck-flyer-wt') : ''}
+        ${qdSpot1 ? renderSpotBanner(1, 'qdeck-flyer-wt', qdSpotKind) : ''}
         <div id="qdeck-prompt-row" class="question-prompt-row ${qdSpot1 ? 'step-spot-focus' : ''}" style="margin-top:0.5rem;">
           <span class="q-number-box">Q</span>
           <div class="q-prompt-text">${
@@ -3713,8 +3811,10 @@ document.addEventListener('click', event => {
     renderApp();
     if (scrollId) {
       setTimeout(() => {
-        const el = document.getElementById(scrollId);
-        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const container = document.getElementById(scrollId);
+        if (!container) return;
+        const firstMark = container.querySelector('.step-spot-mark');
+        (firstMark || container).scrollIntoView({ behavior: 'smooth', block: 'center' });
       }, 30);
     }
     return;
