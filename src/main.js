@@ -22,7 +22,7 @@ function detectInitialLevel() {
 }
 
 // Register Service Worker for offline PWA support on GrapheneOS & auto-refresh when a new build activates
-const DATA_BUILD_VER = 'v26';
+const DATA_BUILD_VER = 'v27';
 if ('serviceWorker' in navigator) {
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
