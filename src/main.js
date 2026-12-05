@@ -22,7 +22,7 @@ function detectInitialLevel() {
 }
 
 // Register Service Worker for offline PWA support on GrapheneOS & auto-refresh when a new build activates
-const DATA_BUILD_VER = 'v30';
+const DATA_BUILD_VER = 'v31';
 if ('serviceWorker' in navigator) {
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -2864,6 +2864,10 @@ function classifyReadingType(c) {
   if (c.mondaiId === 'r-m7' || hasTable) return 'A';
   if (isEmailNotice && !/＿＿線|下線/.test(prompt)) return 'B';
   if (/＿＿線|下線|<u>/.test(prompt)) return 'C';
+  // Also catch questions whose prompt quotes an underlined <u>...</u> phrase from the passage without saying ＿＿線
+  for (const m of pText.matchAll(/<u>([^<]+)<\/u>/g)) {
+    if (m[1] && prompt.includes(m[1])) return 'C';
+  }
   return 'D';
 }
 
@@ -3173,7 +3177,10 @@ function renderPassageWithPivots(text, showPivots, fallbackHighlightLastSentence
     const titleBar = curCard.passageTitle
       ? `<div class="passage-title-bar">${renderClickableJapanese(curCard.passageTitle)}</div>`
       : '';
-    const paraList = (curCard.passageText || '').split(/\n\n+/).filter(Boolean);
+    // On standalone Type D (No Underline) cards in Q-Deck, hide unrelated <u>...</u> tags belonging to other questions sharing the same passage
+    const displayPassageText =
+      rTypeKey === 'D' ? (curCard.passageText || '').replace(/<\/?u>/g, '') : curCard.passageText || '';
+    const paraList = displayPassageText.split(/\n\n+/).filter(Boolean);
     const paragraphs = paraList
       .map((p, idx) => {
         const isLastPara = idx === paraList.length - 1 && !curCard.passageNotes;
